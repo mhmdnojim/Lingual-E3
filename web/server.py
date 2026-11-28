@@ -122,7 +122,6 @@ import time
 import urllib.error
 import webbrowser
 from pathlib import Path
-from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from urllib.request import Request, urlopen
@@ -156,7 +155,7 @@ import words
 
 # Raise when the app needs new server features; web/js/main.js checks it (NEEDS_API) and asks
 # to restart the app if an older server is still running.
-API_VERSION = 45  # 45: securely connect and sign in with Google
+API_VERSION = 46  # 46: keep Google sign-in sessions readable alongside Google's own cookies
 
 # The agent id is not a secret. The ElevenLabs API key, when needed for a private
 # agent, stays in server-config.json and is never sent to the browser.
@@ -588,8 +587,8 @@ class Handler(SimpleHTTPRequestHandler):
             if MODE == 'local' or (MODE == 'lan' and self.client_address[0] in LOOPBACK):
                 u = accounts.user(db.LOCAL_USER)
             else:
-                morsel = SimpleCookie(self.headers.get('Cookie') or '').get(accounts.COOKIE)
-                u, self._device = accounts.session_user(morsel.value, with_device=True) if morsel else (None, '')
+                token = accounts.request_cookie(self.headers.get('Cookie'))
+                u, self._device = accounts.session_user(token, with_device=True) if token else (None, '')
                 if MODE == 'lan' and u and u['id'] != db.LOCAL_USER:
                     u = None
                 if u:
@@ -746,8 +745,7 @@ class Handler(SimpleHTTPRequestHandler):
             if google_flow:
                 if MODE != 'public' or STUDENT:
                     return self.send_json({'error': 'Google sign-in is available on the public website only.'}, 404)
-                nonce_cookie = SimpleCookie(self.headers.get('Cookie') or '').get('lb_google_nonce')
-                nonce = nonce_cookie.value if nonce_cookie else ''
+                nonce = accounts.request_cookie(self.headers.get('Cookie'), 'lb_google_nonce')
                 if accounts.limited('google-credential', self.client_ip(), 60, 900):
                     return self.send_json({'error': 'Too many Google sign-in requests. Wait a little, then try again.'},
                                           429, headers=[('Set-Cookie', clear_google_nonce)])

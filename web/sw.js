@@ -98,6 +98,7 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   const p = url.pathname;
+  if (p === '/api/me' && url.searchParams.get('auth') === '1') return; // login must confirm a live session
   if (p === '/api/version' || p.startsWith('/web/recordings/') || p.startsWith('/api/admin/')) return;
   if (req.mode === 'navigate' || p === '/web/' || p === '/web/index.html') {
     e.respondWith(networkFirst(new Request('/web/index.html', { cache: 'no-cache' })).then((r) => (r.ok ? r : caches.match('/web/index.html'))));

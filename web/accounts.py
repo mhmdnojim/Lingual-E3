@@ -15,6 +15,7 @@ import re
 import secrets
 import threading
 import time
+from http.cookies import CookieError, SimpleCookie
 
 import db
 
@@ -283,6 +284,25 @@ def user(uid):
 
 
 # ---------------------------------------------------------------- The login cookie
+
+def request_cookie(header, name=COOKIE):
+    """Read one app cookie without letting an unrelated cookie hide it.
+
+    Google's g_state contains unquoted JSON. SimpleCookie stops parsing at that
+    value, so a session set after it would otherwise disappear from every request.
+    The app's signed tokens and nonces never contain semicolons.
+    """
+    for part in (header or '').split(';'):
+        part = part.strip()
+        key, separator, _ = part.partition('=')
+        if separator and key == name:
+            try:
+                morsel = SimpleCookie(part).get(name)
+            except CookieError:
+                return ''
+            return morsel.value if morsel else ''
+    return ''
+
 
 def _sign(text):
     return hmac.new(_secret(), text.encode('ascii'), hashlib.sha256).hexdigest()

@@ -1910,7 +1910,7 @@ export class Library {
       const host = section.querySelector('.google-auth-button');
       const status = section.querySelector('.form-msg');
       mountGoogleButton(host, { endpoint: '/api/google-link', onError: (error) => { status.textContent = error.message; },
-        onSuccess: async () => { closeDialog(); await this.refreshMe(); toast('Google is connected to your account.'); } })
+        onSuccess: async (result) => { await this.refreshMe(result.me); closeDialog(); toast('Google is connected to your account.'); } })
         .then((enabled) => { section.hidden = !enabled && !host.dataset.error; });
     }
   }
@@ -1976,8 +1976,8 @@ export class Library {
       mountGoogleButton(googleHost, { setupCode: () => setupCode.value,
         onError: (error) => { googleStatus.textContent = error.message; },
         onSuccess: async (result) => {
+          await this.refreshMe(result.me);
           closeDialog();
-          await this.refreshMe();
           toast(result.created ? `Welcome, ${this.user.name}!` : 'Logged in with Google.');
         } }).then((enabled) => { googleSection.hidden = !enabled && !googleHost.dataset.error; });
     }
@@ -2035,8 +2035,8 @@ export class Library {
     openDialog('Change the password', form);
   }
 
-  async refreshMe() {
-    this.app.me = await api('GET', '/api/me');
+  async refreshMe(confirmedMe = null) {
+    this.app.me = confirmedMe || await api('GET', '/api/me');
     this.app.accountChanged();
     if (this.isOpen) this.render();
   }

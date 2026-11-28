@@ -32,7 +32,7 @@ function loadGoogleIdentity() {
   return gisPromise;
 }
 
-export async function mountGoogleButton(host, { endpoint = '/api/google-login', setupCode = '', onSuccess = () => {}, onError = () => {} } = {}) {
+export async function mountGoogleButton(host, { endpoint = '/api/google-login', setupCode = () => '', onSuccess = () => {}, onError = () => {} } = {}) {
   host.replaceChildren();
   delete host.dataset.error;
   host.hidden = true;
@@ -54,8 +54,14 @@ export async function mountGoogleButton(host, { endpoint = '/api/google-login', 
             body: JSON.stringify({ credential, device: deviceId(), adminSetupCode: setupCode() }),
           });
           const data = await result.json().catch(() => ({}));
-          if (!result.ok) throw new Error(data.error || `Google sign-in failed (${result.status}).`);
-          await onSuccess(data);
+          if (!result.ok || !data.ok || !data.user?.id) throw new Error(data.error || `Google sign-in failed (${result.status}).`);
+          // Check the HttpOnly session through the server before announcing success.
+          // auth=1 also prevents an offline service-worker answer from confirming a login.
+          const check = await fetch('/api/me?auth=1', { cache: 'no-store', credentials: 'same-origin' });
+          const me = await check.json().catch(() => ({}));
+          if (!check.ok || me.user?.id !== data.user.id)
+            throw new Error('Your sign-in session could not be saved. Allow cookies for this site, then try again.');
+          await onSuccess({ ...data, me });
         } catch (error) {
           onError(error);
           // The server consumes the nonce even when an account/setup rule rejects sign-in.
