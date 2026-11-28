@@ -22,7 +22,7 @@ if pgrep -f '/usr/bin/unattended-upgrade' >/dev/null; then
   echo "Ubuntu is installing its own updates first: waiting until it has finished (a few minutes)…"
 fi
 apt update -q
-apt install -y -q python3 python3-venv git curl gpg tesseract-ocr tesseract-ocr-eng \
+apt install -y -q python3 python3-venv unar git curl gpg tesseract-ocr tesseract-ocr-eng \
   tesseract-ocr-rus tesseract-ocr-bul tesseract-ocr-fas tesseract-ocr-urd tesseract-ocr-ind tesseract-ocr-tur tesseract-ocr-fra \
   tesseract-ocr-chi-sim tesseract-ocr-chi-tra tesseract-ocr-spa tesseract-ocr-deu tesseract-ocr-jpn tesseract-ocr-kor tesseract-ocr-ara \
   debian-keyring debian-archive-keyring apt-transport-https

@@ -10,6 +10,10 @@ if [ -z "${LB_UPDATE_NEW:-}" ]; then
   LB_UPDATE_NEW=1 exec bash deploy/update.sh "$@"
 fi
 sudo -u lingua .venv/bin/pip install -q -r web/requirements.txt
+if ! command -v unar >/dev/null && ! command -v unrar >/dev/null; then
+  apt-get -o DPkg::Lock::Timeout=1800 update -q
+  apt-get -o DPkg::Lock::Timeout=1800 install -y -q unar
+fi
 # (servers set up before books could be added from Word files: LibreOffice makes them into PDFs)
 if ! command -v soffice >/dev/null; then
   echo "Installing LibreOffice, for books added from Word files (once: a few minutes)…"

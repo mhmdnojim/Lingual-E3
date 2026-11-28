@@ -62,7 +62,7 @@ export class MigrationAssistant {
     const picker = this.sourcePicker();
     const submit = el('button', { class: 'btn primary', type: 'submit' }, '1. Upload and inspect');
     const form = el('form', { class: 'lib-form migration-form' },
-      el('p', {}, 'Bring the books from your old app into Lingua Books. Choose a ZIP or a folder, inspect what was found, then review sample pages before converting.'),
+      el('p', {}, 'Bring the books from your old app into Lingua Books. Choose a ZIP, RAR, or a folder, inspect what was found, then review sample pages before converting.'),
       el('p', { class: 'hint' }, 'Supports recognized iTools book assets, PDFs and page images. Other application code and unsupported formats are listed in the report; they are not rebuilt automatically. No coding editor or AI key is needed for supported formats.'),
       el('label', { class: 'field' }, el('span', {}, 'Import name'), title), picker.node,
       this.message, el('div', { class: 'form-buttons' }, submit));
@@ -70,7 +70,7 @@ export class MigrationAssistant {
       event.preventDefault();
       if (this.busy) return;
       const files = picker.files();
-      if (!files.length) { this.message.textContent = 'Choose a ZIP or the old app folder first.'; return; }
+      if (!files.length) { this.message.textContent = 'Choose a ZIP, RAR, or the old app folder first.'; return; }
       if (!title.value.trim()) { title.focus(); return; }
       this.busy = true;
       submit.disabled = true;
@@ -100,14 +100,14 @@ export class MigrationAssistant {
   }
 
   sourcePicker(input = 'zip') {
-    let kind = input;
-    const zip = el('input', { type: 'file', accept: '.zip,application/zip', 'aria-label': 'Old app ZIP file' });
+    let kind = input === 'rar' ? 'zip' : input;
+    const zip = el('input', { type: 'file', accept: '.zip,.rar,application/zip,application/vnd.rar', 'aria-label': 'Old app ZIP file' });
     const folder = el('input', { type: 'file', webkitdirectory: true, multiple: true, 'aria-label': 'Old app folder' });
     const note = el('p', { class: 'hint' });
-    const zipRow = el('label', { class: 'field' }, el('span', {}, 'ZIP file'), zip);
+    const zipRow = el('label', { class: 'field' }, el('span', {}, 'ZIP or RAR file'), zip);
     const folderRow = el('label', { class: 'field' }, el('span', {}, 'Folder and its contents'), folder);
     const buttons = ['zip', 'folder'].map((value) => el('button', { class: 'btn', type: 'button',
-      onclick: () => { kind = value; sync(); } }, value === 'zip' ? 'Upload ZIP' : 'Choose folder'));
+      onclick: () => { kind = value; sync(); } }, value === 'zip' ? 'Upload ZIP or RAR' : 'Choose folder'));
     const files = () => [...(kind === 'zip' ? zip.files : folder.files)];
     const sync = () => {
       zipRow.hidden = kind !== 'zip';
@@ -120,7 +120,7 @@ export class MigrationAssistant {
     zip.addEventListener('change', sync);
     folder.addEventListener('change', sync);
     sync();
-    return { node: el('div', { class: 'migration-source' }, el('div', { class: 'migration-actions' }, ...buttons), zipRow, folderRow, note), files, kind: () => kind };
+    return { node: el('div', { class: 'migration-source' }, el('div', { class: 'migration-actions' }, ...buttons), zipRow, folderRow, note), files, kind: () => kind === 'zip' && /\.rar$/i.test(zip.files[0]?.name) ? 'rar' : kind };
   }
 
   async loadJob(id) {
@@ -333,7 +333,7 @@ export class MigrationAssistant {
       el('ul', {}, ...job.warnings.map((warning) => el('li', {}, typeof warning === 'string' ? warning : warning.message || JSON.stringify(warning))))));
     if (job.state === 'upload') {
       const picker = this.sourcePicker(job.input || 'zip');
-      this.content.append(el('p', {}, job.upload?.files ? `${job.upload.files} file(s) already received. Select the same ZIP or folder to finish uploading.` : 'Choose the source files to upload.'),
+      this.content.append(el('p', {}, job.upload?.files ? `${job.upload.files} file(s) already received. Select the same archive or folder to finish uploading.` : 'Choose the source files to upload.'),
         picker.node, el('button', { class: 'btn primary', type: 'button', onclick: () => {
           const files = picker.files();
           if (!files.length) { this.message.textContent = 'Choose the source files first.'; return; }

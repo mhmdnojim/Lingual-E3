@@ -160,8 +160,8 @@ def create(user, meta):
     if not isinstance(meta, dict):
         raise MigrationError('Send the upload details.')
     kind = meta.get('input', 'zip')
-    if kind not in ('zip', 'folder'):
-        raise MigrationError('Choose a ZIP file or a folder.')
+    if kind not in ('zip', 'rar', 'folder'):
+        raise MigrationError('Choose a ZIP, RAR, or folder.')
     with _lock:
         active = [j for j in list_jobs(user) if j['state'] != 'ready']
         if len(active) >= LIMITS['jobs_per_user']:
@@ -243,8 +243,8 @@ def save_upload(mid, user, name, data):
         job = _load(mid, user)
         if job['state'] != 'upload':
             raise MigrationError('The upload is closed. Start a new migration to change its files.', 409)
-        if job['input'] == 'zip' and not data:
-            raise MigrationError('Choose a non-empty ZIP file.')
+        if job['input'] in ('zip', 'rar') and not data:
+            raise MigrationError('Choose a non-empty archive.')
         with _ledger(mid) as ledger:
             _counts(job, ledger)
             old = ledger.execute('SELECT * FROM files WHERE folded = ?', (safe.casefold(),)).fetchone()
@@ -252,11 +252,11 @@ def save_upload(mid, user, name, data):
                 if old['path'] == safe and old['sha'] == digest:
                     return _public(job)  # (received before: an upload that goes on)
                 raise MigrationError('Two uploaded files have the same name. Start a new migration to replace a file.')
-            if job['input'] == 'zip' and (job['upload']['files'] or not safe.lower().endswith('.zip')):
-                raise MigrationError('Choose one ZIP file for this migration.')
+            if job['input'] in ('zip', 'rar') and (job['upload']['files'] or not safe.lower().endswith('.' + job['input'])):
+                raise MigrationError('Choose one archive matching the selected format.')
             if job['upload']['files'] + 1 > LIMITS['files'] or job['upload']['bytes'] + len(data) > LIMITS['bytes']:
                 raise MigrationError('This upload exceeds the migration size limit.', 413)
-            target = _source(mid, safe) if job['input'] == 'folder' else _root(mid, 'upload.zip')
+            target = _source(mid, safe) if job['input'] == 'folder' else _root(mid, 'upload.' + job['input'])
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(target + '.part', 'wb') as out:
                 out.write(data)
@@ -368,39 +368,57 @@ def analyze(mid, user):
         return _start(mid, user, 'analyze', 'analyzing', lambda: _analyze(mid))
 
 
-def _unpack(mid):
+def _unpack(mid, kind):
     """Validate the entire directory first; extract only to this job's source root."""
-    try:
-        archive = zipfile.ZipFile(_root(mid, 'upload.zip'))
-    except (zipfile.BadZipFile, OSError):
-        raise MigrationError('This ZIP file could not be opened.')
+    path = _root(mid, 'upload.' + kind)
+    if kind == 'rar':
+        import rarfile
+        if os.name == 'nt' and not shutil.which('unrar'):
+            tool = os.path.join(os.environ.get('ProgramFiles', ''), 'WinRAR', 'UnRAR.exe')
+            if os.path.isfile(tool):
+                rarfile.UNRAR_TOOL = tool
+        try:
+            archive = rarfile.RarFile(path, errors='strict')
+        except rarfile.Error as exc:
+            raise MigrationError('Could not open this RAR. Choose a single, unencrypted archive.') from exc
+    else:
+        try:
+            archive = zipfile.ZipFile(path)
+        except (zipfile.BadZipFile, OSError):
+            raise MigrationError('This ZIP file could not be opened.')
     with archive:
+        if kind == 'rar' and archive.needs_password():
+            raise MigrationError('Password-protected RAR files are not supported.')
         entries, seen, total = [], set(), 0
         if len(archive.infolist()) > LIMITS['files'] * 2:
-            raise MigrationError('The ZIP contains too many entries.', 413)
+            raise MigrationError('The archive contains too many entries.', 413)
         for entry in archive.infolist():
             _check_cancel(mid)
             safe = _name(entry.filename.rstrip('/'))
-            mode = entry.external_attr >> 16
-            if stat.S_ISLNK(mode) or stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR):
-                raise MigrationError('ZIP links and special device files are not supported.')
-            if entry.flag_bits & 1:
-                raise MigrationError('Password-protected ZIP files are not supported.')
+            if kind == 'rar':
+                if entry.is_symlink() or entry.file_redir or not (entry.is_file() or entry.is_dir()):
+                    raise MigrationError('RAR links and special files are not supported.')
+            else:
+                mode = entry.external_attr >> 16
+                if stat.S_ISLNK(mode) or stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR):
+                    raise MigrationError('ZIP links and special device files are not supported.')
+                if entry.flag_bits & 1:
+                    raise MigrationError('Password-protected ZIP files are not supported.')
             folded = safe.casefold()
             if folded in seen:
-                raise MigrationError('The ZIP contains duplicate file paths.')
+                raise MigrationError('The archive contains duplicate file paths.')
             seen.add(folded)
             if entry.is_dir():
                 continue
             total += entry.file_size
             if (entry.file_size > LIMITS['file_bytes'] or total > LIMITS['bytes']
                     or entry.file_size / max(1, entry.compress_size) > LIMITS['ratio']):
-                raise MigrationError('The ZIP exceeds the extraction size or compression limit.', 413)
+                raise MigrationError('The archive exceeds the extraction size or compression limit.', 413)
             entries.append((entry, safe))
             if len(entries) > LIMITS['files']:
-                raise MigrationError('The ZIP contains too many files.', 413)
+                raise MigrationError('The archive contains too many files.', 413)
         if not entries:
-            raise MigrationError('The ZIP has no files.')
+            raise MigrationError('The archive has no files.')
         # The upload ledger originally contains the archive. Replace it transactionally.
         with _ledger(mid) as ledger:
             ledger.execute('DELETE FROM files')
@@ -417,9 +435,11 @@ def _unpack(mid):
                             break
                         written += len(block)
                         if written > entry.file_size or written > LIMITS['file_bytes']:
-                            raise MigrationError('The ZIP contains an invalid expanded file size.')
+                            raise MigrationError('The archive contains an invalid expanded file size.')
                         digest.update(block)
                         out.write(block)
+                if written != entry.file_size:
+                    raise MigrationError('An archive member was incomplete.')
                 db.replace(target + '.part', target)
                 ledger.execute('INSERT INTO files VALUES (?, ?, ?, ?)', (safe, safe.casefold(), written, digest.hexdigest()))
                 if index % 100 == 0 or index == len(entries):
@@ -453,8 +473,8 @@ def _analyze(mid):
     job = _load(mid)
     _step(mid, 1, 'done', job['upload']['files'], job['upload']['files'], 'Upload received')
     _step(mid, 2, message='Inspecting file formats')
-    if job['input'] == 'zip' and not job.get('unpacked'):
-        _unpack(mid)
+    if job['input'] in ('zip', 'rar') and not job.get('unpacked'):
+        _unpack(mid, job['input'])
     with _ledger(mid) as ledger:
         files = [dict(r) for r in ledger.execute('SELECT path,size FROM files ORDER BY path')]
     paths = {f['path'] for f in files}
