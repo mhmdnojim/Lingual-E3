@@ -16,6 +16,8 @@ const ACCENTS = {
   'en-PH': 'Philippine', 'en-HK': 'Hong Kong', 'en-KE': 'Kenyan', 'en-NG': 'Nigerian', 'en-TZ': 'Tanzanian',
 };
 const norm = (s) => s.replace(/\s+/g, ' ').trim();
+const HAN = /[㐀-鿿豈-﫿]/u;
+const sentenceLanguage = (text) => (HAN.test(text || '') ? 'zh' : 'en');
 // Two ways of reading the translations too ({order, lang}, or null: not read) are the same.
 const sameTranslation = (x, y) => (!x && !y) || (!!x && !!y && x.order === y.order && x.lang === y.lang);
 const fileName = (r) => `${(r.title || 'audio').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 80)}.mp3`;
@@ -32,6 +34,8 @@ export class Recordings {
     this.assets = new Map();    // id -> player asset
     this.offlineItems = new Map(); // id -> locally cached recording package
     this.offlineUrls = new Map(); // id -> object URL for its cached MP3
+    this.bookVoice = new Map();   // book slug -> {at, list}: the book's own audio on the server (syncBookVoice)
+    this.bookVoiceSkip = new Set(); // book audio not to be copied again (removed here, or it could not be fetched)
     this.resolved = new WeakMap(); // page text doc -> Map(id -> sentence ranges on that page)
     this.picking = false;
     this.picked = new Map();    // view -> Set(sentence index)
@@ -86,7 +90,9 @@ export class Recordings {
   async loadOffline() {
     try {
       const items = await offlineAudio.all();
+      const kept = [...this.offlineItems.values()].filter((item) => item.bookVoice); // (book audio fetched meanwhile)
       this.offlineItems = new Map(items.filter((item) => !this.deletedIds.has(item.id)).map((item) => [item.id, item]));
+      for (const item of kept) if (!this.offlineItems.has(item.id)) this.offlineItems.set(item.id, item);
       this.syncPageOfflineVoice();
       this.mergeOfflineSummaries();
       this.renderList();
@@ -189,7 +195,8 @@ export class Recordings {
         el('div', { class: 'rec-meta' }, `${rec.bookType || 'Book'} · ${rec.count || rec.sentences?.length || 0} sentences`),
         el('div', { class: 'rec-text' }, rec.title || 'Offline voice')),
       el('div', { class: 'rec-tools' },
-        el('span', { class: `page-offline-status${this.offlineItems.has(id) ? ' available' : ' server-only'}` }, this.offlineItems.has(id) ? 'Available offline' : 'Server only'),
+        el('span', { class: `page-offline-status${this.offlineItems.has(id) ? ' available' : ' server-only'}` },
+          this.offlineItems.get(id)?.bookVoice ? 'Part of the book' : this.offlineItems.has(id) ? 'Available offline' : 'Server only'),
         el('button', { class: 'icon-btn small danger', dataset: { pageOfflineAct: 'remove' }, title: 'Delete this offline voice file', 'aria-label': 'Delete this offline voice file', html: icon('trash') })))));
     this.renderSections();
   }
@@ -243,16 +250,17 @@ export class Recordings {
     this.app.updateVoiceOfflineStatus?.();
   }
 
-  async cacheGeneratedOffline(summary, { voiceOnly = false, collection = null } = {}) {
+  async cacheGeneratedOffline(summary, { voiceOnly = false, collection = null, bookVoice = false } = {}) {
     const rec = await this.loadFull(summary.id);
     if (voiceOnly) { rec.offlineVoiceOnly = true; summary.offlineVoiceOnly = true; }
     if (collection) { rec.offlineCollection = collection; summary.offlineCollection = collection; }
     const response = await fetch(rec.file, { cache: 'no-store' });
     if (!response.ok) throw new Error(`Audio “${rec.title}” was generated, but could not be copied for offline use.`);
     const blob = await response.blob();
-    const item = { id: rec.id, summary, recording: rec, blob, importedAt: new Date().toISOString() };
+    const item = { id: rec.id, summary, recording: rec, blob, importedAt: new Date().toISOString(), ...(bookVoice ? { bookVoice: true } : {}) };
     await offlineAudio.put(item);
     this.offlineItems.set(item.id, item);
+    if (bookVoice) this.bookVoice.delete(rec.book); // (listed again from the server)
     this.mergeOfflineSummaries();
     this.syncPageOfflineVoice();
     this.renderList();
@@ -305,6 +313,72 @@ export class Recordings {
       }
     }
     return [...expected].every((key) => available.has(key));
+  }
+
+  /** The voice that makes Chinese audio: the one matching the Chinese voice chosen, else a Mandarin one like the English one (online or Windows). */
+  chineseNeuralVoice(english) {
+    const chosen = this.neuralVoiceFor(speech.currentVoice('zh'), 'zh');
+    if (chosen) return chosen;
+    const list = (this.voiceList || []).filter((v) => /^zh[-_]CN/i.test(v.locale || ''));
+    const same = list.filter((v) => isWindowsVoice(v) === isWindowsVoice(english));
+    const pool = same.length ? same : list;
+    return pool.find((v) => /xiaoxiao/i.test(v.id || v.name)) || pool.find((v) => /female/i.test(v.gender || '')) || pool[0] || null;
+  }
+
+  /**
+   * The book's own audio (made by its owner with "Make it part of the book"): the files of the pages
+   * shown are copied into this browser, then play like audio made here, for any reader, on any
+   * device (also one with no voice at all). A file the owner took out of the book goes away here too.
+   */
+  async syncBookVoice() {
+    if (this.bookVoiceBusy) { this.bookVoiceAgain = true; return; }
+    this.bookVoiceBusy = true;
+    try {
+      do {
+        this.bookVoiceAgain = false;
+        await this.copyBookVoice();
+      } while (this.bookVoiceAgain);
+    } finally { this.bookVoiceBusy = false; }
+  }
+
+  async copyBookVoice() {
+    const book = this.app.book, slug = book?.slug, views = (this.app.views || []).filter((v) => v.book.slug === slug);
+    if (!slug || !views.length) return;
+    let entry = this.bookVoice.get(slug);
+    if (!entry || Date.now() - entry.at > 60000) {
+      try {
+        const r = await fetch(`/api/book-voice/${encodeURIComponent(slug)}`, { cache: 'no-store' });
+        if (!r.ok) return;
+        entry = { at: Date.now(), list: await r.json() };
+      } catch { return; } // (no internet: the copies already here are used)
+      this.bookVoice.set(slug, entry);
+    }
+    let changed = false;
+    const listed = new Set(entry.list.map((rec) => rec.id));
+    for (const item of [...this.offlineItems.values()]) {
+      if (!item.bookVoice || item.recording?.book !== slug || listed.has(item.id)) continue;
+      if (this.app.audio.asset?.rec?.id === item.id) continue; // (being played: next time)
+      await offlineAudio.remove(item.id).catch(() => {});
+      this.forgetRecording(item.id, { keepServer: true });
+      changed = true;
+    }
+    const paths = new Set(views.map((v) => v.page.path));
+    for (const summary of entry.list) {
+      if (this.offlineItems.has(summary.id) || this.bookVoiceSkip.has(summary.id) || !(summary.paths || [summary.path]).some((p) => paths.has(p))) continue;
+      const base = `/api/book-voice/${encodeURIComponent(slug)}/${summary.id}`;
+      try {
+        const [rec, blob] = await Promise.all([
+          fetch(base, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status)))),
+          fetch(`${base}.mp3`, { cache: 'no-store' }).then((r) => (r.ok ? r.blob() : Promise.reject(new Error(r.status))))]);
+        if (!blob.size) throw new Error('empty');
+        const item = { id: summary.id, summary: { ...summary, offlineVoiceOnly: true }, recording: { ...rec, offlineVoiceOnly: true },
+          blob, importedAt: new Date().toISOString(), bookVoice: true, serverCopy: false };
+        await offlineAudio.put(item).catch(() => {}); // (a private window: kept for now only)
+        this.offlineItems.set(item.id, item);
+        changed = true;
+      } catch { this.bookVoiceSkip.add(summary.id); }
+    }
+    if (changed && this.app.book?.slug === slug) this.refreshOfflineState();
   }
 
   neuralVoiceFor(voice, language = 'en') {
@@ -363,18 +437,33 @@ export class Recordings {
             path: sentence.path, a: sentence.a, b: sentence.b, text: sentence.text, words: sentence.words || [] })));
         }
       }
-      sources = sources.filter((sentence) => /[A-Za-z]/.test(sentence.text || '') && !/[\u3400-\u9fff\uf900-\ufaff]/u.test(sentence.text || ''));
-      if (!sources.length) throw new Error('No English sentences were found in that scope.');
+      // The languages of the "Read" setting: English, Chinese, or both (one MP3 reads both).
+      const wanted = settings.languageMode === 'zh' || settings.languageMode === 'en' ? settings.languageMode : 'both';
+      sources = sources.filter((sentence) => {
+        const text = sentence.text || '', latin = /[A-Za-z]/.test(text), han = HAN.test(text);
+        return wanted === 'en' ? latin && !han : wanted === 'zh' ? han : latin || han;
+      });
+      if (!sources.length) throw new Error(`No ${wanted === 'zh' ? 'Chinese' : wanted === 'en' ? 'English' : 'English or Chinese'} sentences were found in that scope.`);
+      const anyZh = sources.some((s) => HAN.test(s.text)), anyEn = sources.some((s) => /[A-Za-z]/.test(s.text));
+      const mode = anyZh ? (anyEn ? 'both' : 'zh') : 'en';
+      const zhNeural = mode === 'en' ? null : this.chineseNeuralVoice(neural);
+      if (mode !== 'en' && !zhNeural) throw new Error('No Chinese voice can make audio here. Set \u201cRead\u201d to English only to make the English sentences.');
+      const voiceLabel = mode === 'en' ? `${neural.name} English` : mode === 'zh' ? `${zhNeural.name} Chinese` : `${neural.name} English + ${zhNeural.name} Chinese`;
+      // The book's owner: the audio is kept with the book too, for all its readers.
+      const share = !!(this.app.book?.canEdit && $('#offline-share')?.checked);
       const unique = new Map(sources.map((sentence) => [`${sentence.view.book.slug}:${sentence.path}:${sentence.a}:${sentence.b}`, sentence]));
       sources = [...unique.values()];
       // "Read the translation" (voice settings): the audio reads each sentence's translation too.
       const tr = this.liveTranslation(), trName = this.app.translator?.name || tr?.lang;
-      sources = sources.filter((sentence) => ![...this.offlineItems.values()].some(({ recording }) =>
-        recording.book === sentence.view.book.slug && (recording.languageMode === 'en' || recording.languageMode === 'both')
-        && sameTranslation(recording.translation, tr)
-        && [recording.voice, recording.voiceB].some((id) => id?.toLowerCase() === neural.id.toLowerCase())
-        && recording.sentences.some((saved) => saved.path === sentence.path && saved.a === sentence.a && saved.b === sentence.b && norm(saved.text) === norm(sentence.text))));
-      if (!sources.length) throw new Error(`All English sentences in this scope already have offline audio for ${neural.name}${tr ? ` with the ${trName} translation` : ''}.`);
+      sources = sources.filter((sentence) => {
+        const lang = sentenceLanguage(sentence.text), id = (lang === 'zh' ? zhNeural : neural).id.toLowerCase();
+        return ![...this.offlineItems.values()].some(({ recording, bookVoice }) => (!share || bookVoice)
+          && recording.book === sentence.view.book.slug && (recording.languageMode === lang || recording.languageMode === 'both')
+          && sameTranslation(recording.translation, tr)
+          && (lang === 'zh' ? [recording.zhVoice, recording.zhVoiceB] : [recording.voice, recording.voiceB]).some((v) => v?.toLowerCase() === id)
+          && recording.sentences.some((saved) => saved.path === sentence.path && saved.a === sentence.a && saved.b === sentence.b && norm(saved.text) === norm(sentence.text)));
+      });
+      if (!sources.length) throw new Error(`All sentences in this scope already have ${share ? 'book ' : 'offline '}audio for ${voiceLabel}${tr ? ` with the ${trName} translation` : ''}.`);
       let trVoice = null, untranslated = 0;
       if (tr) {
         trVoice = this.defaultTranslationVoice(await this.translationVoiceList(tr.lang), tr.lang);
@@ -417,13 +506,13 @@ export class Recordings {
           const chunkLabel = chunks > 1 ? ` · part ${chunkIndex + 1}` : '';
           const withTr = !!tr && chunk.some((s) => s.tr); // (none translated yet: the sentences only)
           const collection = {
-            id: `${first.view.book.slug}:${neural.id}:en${withTr ? `:${tr.lang}-${tr.order}` : ''}`,
+            id: `${first.view.book.slug}:${neural.id}${zhNeural ? `+${zhNeural.id}` : ''}:${mode}${withTr ? `:${tr.lang}-${tr.order}` : ''}`,
             title: first.view.book.title || first.view.book.type || first.view.book.slug,
             book: first.view.book.slug,
             bookType: first.view.book.type || 'Book',
             voice: neural.id,
             voiceName: neural.name,
-            languageMode: 'en',
+            languageMode: mode,
             scope,
             pageCount: pages.filter(({ first: item }) => item.view.book.slug === first.view.book.slug).length,
             bookCount,
@@ -431,10 +520,10 @@ export class Recordings {
           const body = {
             book: first.view.book.slug, bookId: first.view.book.id || '', bookType: first.view.book.type || 'Book',
             page: first.view.page.n, path: first.path,
-            title: `${neural.name} English${withTr ? ` + ${trName}` : ''} · ${first.view.book.type || 'Book'} ${pageLabel}${chunkLabel} offline`,
-            voice: neural.id, voiceName: neural.name, languageMode: 'en', rate: 0, gap: 0,
+            title: `${voiceLabel}${withTr ? ` + ${trName}` : ''} · ${first.view.book.type || 'Book'} ${pageLabel}${chunkLabel} offline`,
+            voice: neural.id, voiceName: neural.name, languageMode: mode, rate: 0, gap: 0,
             offlineVoiceOnly: true, offlineCollection: collection,
-            twoSpeakers: false, voiceB: '', voiceBName: '', zhVoice: '', zhVoiceName: '', zhVoiceB: '', zhVoiceBName: '',
+            twoSpeakers: false, voiceB: '', voiceBName: '', zhVoice: zhNeural?.id || '', zhVoiceName: zhNeural?.name || '', zhVoiceB: '', zhVoiceBName: '',
             translation: withTr ? { order: tr.order, lang: tr.lang, langName: trName, voice: trVoice.id, voiceName: trVoice.name } : null,
             sentences: chunk.map(({ path, a, b, text, words, tr: translated }) => ({ path, a, b, text, words: words?.length ? words : text.split(/\s+/).map(speakable),
               ...(withTr ? { tr: translated || '' } : {}) })),
@@ -446,7 +535,11 @@ export class Recordings {
             progress.setAttribute('aria-valuenow', String(percent));
             status.textContent = `Generating ${current}/${total} · ${pageLabel} (${pageIndex + 1}/${pages.length})`;
           });
-          await this.cacheGeneratedOffline(rec, { voiceOnly: true, collection });
+          if (share) {
+            const kept = await fetch(`/api/book-voice/${encodeURIComponent(first.view.book.slug)}/${rec.id}`, { method: 'POST' }).catch(() => null);
+            if (!kept?.ok) throw new Error(((await kept?.json().catch(() => null))?.error) || 'The audio was made, but could not be kept with the book. Try again.');
+          }
+          await this.cacheGeneratedOffline(rec, { voiceOnly: true, collection, bookVoice: share });
           const removed = await fetch(`/api/recordings/${rec.id}`, { method: 'DELETE' }).catch(() => null);
           if (!removed?.ok) {
             this.serverIds.add(rec.id);
@@ -462,11 +555,11 @@ export class Recordings {
       }
       progressFill.style.width = '100%';
       progress.setAttribute('aria-valuenow', '100');
-      status.textContent = `Offline ready · ${done} sentences across ${pages.length} page file${pages.length === 1 ? '' : 's'}`
+      status.textContent = `${share ? 'Part of the book (every reader hears it)' : 'Offline ready'} · ${done} sentences across ${pages.length} page file${pages.length === 1 ? '' : 's'}`
         + (untranslated ? ` · ${untranslated} without a ${trName} translation yet` : '');
       this.app.updateVoiceOfflineStatus?.();
       this.renderPageOfflineFiles();
-      toast(`Generated ${neural.name} English${tr ? ` + ${trName}` : ''} offline audio.`);
+      toast(`Generated ${voiceLabel}${tr ? ` + ${trName}` : ''} ${share ? 'audio for every reader of the book' : 'offline audio'}.`);
       setTimeout(() => { progress.hidden = true; }, 2400);
     } catch (error) {
       status.textContent = error.message || 'Offline audio generation failed.';
@@ -489,12 +582,15 @@ export class Recordings {
     const tr = this.liveTranslation(); // (read with the translations, or without, as wanted now)
     const candidates = [...this.offlineItems.values()].filter((item) => item.blob?.size
       && !this.deletingIds.has(item.id) && this.isOfflineVoicePackage(item.recording) && sameTranslation(item.recording.translation, tr));
-    for (const item of candidates.sort((a, b) => Number(b.id === this.pageOfflineId) - Number(a.id === this.pageOfflineId))) {
+    const voiceOf = (rec) => (language === 'zh' ? [rec.zhVoice, rec.zhVoiceB] : [rec.voice, rec.voiceB]);
+    const matches = (item) => voiceOf(item.recording).some((id) => expected && id?.toLowerCase() === expected);
+    const rank = (item) => (matches(item) ? 4 : 0) + (item.id === this.pageOfflineId ? 2 : 0) + (item.bookVoice ? 1 : 0);
+    for (const item of candidates.sort((a, b) => rank(b) - rank(a))) {
       const rec = item.recording;
       if (rec.languageMode !== 'both' && rec.languageMode !== language) continue;
       if (rec.book !== view.book.slug || !this.recordingPaths(rec).has(view.page.path)) continue;
-      const ids = language === 'zh' ? [rec.zhVoice, rec.zhVoiceB] : [rec.voice, rec.voiceB];
-      if (!ids.some((id) => expected && id?.toLowerCase() === expected) && !(language === 'en' && item.id === this.pageOfflineId)) continue;
+      // (the book's own audio is played with any voice chosen: a phone may have none at all)
+      if (!matches(item) && !(language === 'en' && item.id === this.pageOfflineId) && !item.bookVoice) continue;
       const hit = await this.locate(view, unit, rec.id);
       if (clickId !== this.pageClickId) return false;
       if (!hit) continue;
@@ -574,7 +670,12 @@ export class Recordings {
     if (this.app.audio.asset?.rec?.id === id) this.app.audio.close();
     try {
       const item = this.offlineItems.get(id);
-      if (this.serverIds.has(id) || item?.serverCopy !== false) {
+      if (item?.bookVoice && this.app.book?.canEdit && item.recording.book === this.app.book.slug) { // (taken out of the book, for every reader)
+        const res = await fetch(`/api/book-voice/${encodeURIComponent(item.recording.book)}/${id}`, { method: 'DELETE' });
+        if (!res.ok && res.status !== 404) throw new Error((await res.json().catch(() => ({}))).error || 'The book\u2019s audio could not be deleted. Please try again.');
+        this.bookVoice.delete(item.recording.book);
+      } else if (item?.bookVoice) this.bookVoiceSkip.add(id); // (a reader: only this copy; not fetched again now)
+      if (!item?.bookVoice && (this.serverIds.has(id) || item?.serverCopy !== false)) {
         const res = await fetch(`/api/recordings/${id}`, { method: 'DELETE' });
         // A generated offline-only package usually has no remaining server copy.
         if (!res.ok && res.status !== 404) {
@@ -1351,6 +1452,7 @@ export class Recordings {
 
   /** The shown pages changed. */
   pageShown() {
+    this.syncBookVoice();
     this.syncPageOfflineVoice();
     if (this.picking) { this.keepPicks(); this.update(); }
     if (this.picking || this.coverageVisible) { this.loadCoverage(); this.renderSpots(); }

@@ -41,7 +41,13 @@ const LANGUAGE = { en: /^en([-_]|$)/i, zh: /^(zh|cmn|yue)([-_]|$)/i };
 const HAN = /[㐀-䶿一-鿿豈-﫿]/u;
 const LATIN = /\p{Script=Latin}/u;
 
-const languageVoices = (language) => voices.filter((v) => LANGUAGE[language].test(v.lang));
+// (Some phones name the language another way: "en_US", "eng-USA", "zho-CHN", or not at all: then the voice's name tells it.)
+const LANGUAGE3 = { en: /^eng([-_]|$)/i, zh: /^(zho|chi)([-_]|$)/i };
+const NAMED = { en: /english|samantha|daniel|karen|moira|tessa|alex\b|fred\b|aaron|nicky|siri.*\(en/i,
+  zh: /chinese|mandarin|普通话|普通話|中文|國語|国语|ting-?ting|mei-?jia|sin-?ji|yu-?shu|li-?li|li-?mu|xiaoxiao|huihui/i };
+const ofLanguage = (v, language) => LANGUAGE[language].test(v.lang || '') || LANGUAGE3[language].test(v.lang || '')
+  || (!/^[a-z]{2,3}([-_]|$)/i.test(v.lang || '') && NAMED[language].test(v.name || ''));
+const languageVoices = (language) => voices.filter((v) => ofLanguage(v, language));
 
 /**
  * What a Chinese voice speaks: 'mandarin' (standard Mandarin, as it is taught), 'taiwan'
@@ -83,7 +89,9 @@ function refresh() {
 if (synth) {
   refresh();
   synth.addEventListener?.('voiceschanged', refresh);
-  if (!voices.length) setTimeout(refresh, 400);
+  if ('onvoiceschanged' in synth && !synth.onvoiceschanged) synth.onvoiceschanged = refresh; // (older Safari)
+  // (phones may give their voices only after a while: asked again until there are some)
+  for (const ms of [400, 1200, 3000, 6000]) setTimeout(() => { if (!voices.length) refresh(); }, ms);
 }
 
 // Phones (iPhone, Android) read only after a touch, and drop a sentence spoken at the very moment
@@ -164,6 +172,13 @@ export const speech = {
 
   get voices() { return voices; },
 
+  /** For messages: how many voices this device has, and their languages ("12 voices: en-US, zh-CN …"). */
+  describeVoices() {
+    if (!voices.length) return 'this browser gives no voices at all';
+    const langs = [...new Set(voices.map((v) => v.lang || '?'))];
+    return `${voices.length} voice${voices.length === 1 ? '' : 's'}: ${langs.slice(0, 10).join(', ')}${langs.length > 10 ? ' …' : ''}`;
+  },
+
   onVoices(fn) { listeners.add(fn); fn(voices); },
 
   /** The voice for 'en' or 'zh': the one chosen in the settings, else the best one. */
@@ -219,6 +234,7 @@ export const speech = {
     if (!synth || !text) return false;
     const gen = ++generation;
     unlock();
+    if (!voices.length) refresh();
     let busy = synth.speaking || synth.pending;
     synth.cancel();
     const all = pieces(text), mode = this.languageChoice ? settings.languageMode : 'both';

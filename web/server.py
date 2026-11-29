@@ -78,6 +78,8 @@ My audio (natural-voice MP3s, see tts.py; each user has their own on a website)
     GET    /api/voices    GET /api/voice-sample?voice=…&rate=…
     POST   /api/recordings    GET /api/jobs/<job>    GET /api/recordings
     GET    /api/recordings/<id>    PUT (rename)    DELETE
+    GET    /api/book-voice/<book>  the book's audio, heard by all its readers   GET …/<id>   GET …/<id>.mp3
+    POST   /api/book-voice/<book>/<id>   its owner: one of their own MP3s made part of the book   DELETE
 
 New words (flashcards, see words.py; each user has their own on a website)
     GET    /api/words    POST /api/words {items}    PUT /api/words/<id> {known}    DELETE /api/words/<id>
@@ -114,6 +116,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -174,6 +177,7 @@ API_OCR_REGION = re.compile(rf'^/api/ocr-region/({ids.BOOK})/({ids.PAGE})$')
 API_AI_READ = re.compile(rf'^/api/ai-read/({ids.BOOK})/({ids.PAGE})$')  # an area of a page read by the AI (shown to be checked)
 API_SEARCH = re.compile(rf'^/api/search/({ids.BOOK})$')
 API_REC = re.compile(r'^/api/recordings/(r\d{8}-\d{6}-[0-9a-f]{4})$')
+API_BOOK_VOICE = re.compile(rf'^/api/book-voice/({ids.BOOK})(?:/(r\d{{8}}-\d{{6}}-[0-9a-f]{{4}})(\.mp3)?)?$')
 API_WORD = re.compile(r'^/api/words/(w[0-9a-f]{12})$')
 API_WORD_CATEGORY = re.compile(r'^/api/words/categories(?:/(def|common|c[0-9a-f]{8}))?$')
 API_JOB = re.compile(r'^/api/jobs/([0-9a-f]{12})$')
@@ -618,6 +622,56 @@ class Handler(SimpleHTTPRequestHandler):
             return tts.REC_DIR
         u = self.user()
         return os.path.join(db.DATA, 'users', str(u['id']), 'recordings') if u else None
+
+    @staticmethod
+    def book_voice_dir(book):
+        """The folder of a book's own audio (made by its owner, heard by all its readers)."""
+        if ids.LIBRARY_BOOK_RE.match(book):
+            return library.folder(book, 'book-voice')
+        return os.path.join(db.DATA, 'book-voice', book)  # (a disc book: only on this computer)
+
+    def book_voice(self, method, book, rid, mp3):
+        """A book's audio: every reader of the book lists it and plays it; its owner adds (a copy of
+        one of their own MP3s) and removes it."""
+        folder = self.book_voice_dir(book)
+        if method == 'GET':
+            if not self.book_access(book):
+                return self.send_json({'error': 'not found'}, 404)
+            if not rid:
+                return self.send_json(tts.list_recordings(folder))
+            f = tts.recording_file(rid + '.mp3', folder) if mp3 else None
+            if mp3:
+                return self.send_migration_file(f, 'audio/mpeg') if f else self.send_json({'error': 'not found'}, 404)
+            try:
+                return self.send_json(tts.get_recording(rid, folder))
+            except (FileNotFoundError, ValueError):
+                return self.send_json({'error': 'not found'}, 404)
+        if not rid or mp3:
+            return self.denied()
+        if not self.book_access(book, write=True):
+            return self.need_account() if not self.user() else self.denied('Only the book’s owner can change its audio.')
+        if method == 'DELETE':
+            try:
+                tts.delete_recording(rid, folder)
+            except OSError:
+                return self.send_json({'error': 'The audio file could not be deleted. Try again.'}, 409)
+            return self.send_json({'ok': True})
+        mine = self.rec_dir()
+        if not mine:
+            return self.need_account()
+        try:
+            meta = tts.get_recording(rid, mine)
+        except (FileNotFoundError, ValueError):
+            return self.send_json({'error': 'not found'}, 404)
+        if meta.get('book') != book:
+            return self.denied('That audio is of another book.')
+        os.makedirs(folder, exist_ok=True)
+        with tts.recordings_lock:
+            for ext in ('.mp3', '.srt', '.vtt', '.json'):  # (the JSON last: the audio is listed when all is there)
+                src = os.path.join(mine, rid + ext)
+                if os.path.isfile(src):
+                    shutil.copyfile(src, os.path.join(folder, rid + ext))
+        return self.send_json(tts._summary(meta))
 
     def words_dir(self):
         """The folder of this user's new words (words.json): on a website each user has their own."""
@@ -1357,6 +1411,9 @@ class Handler(SimpleHTTPRequestHandler):
             return self.migration_api('GET', path)
         if path == '/api/version':
             return self.send_json({'api': API_VERSION})
+        m = API_BOOK_VOICE.match(path)
+        if m:
+            return self.book_voice('GET', *m.groups())
         if path == '/api/google/config':
             client_id = str(auth.config().get('googleClientId') or '').strip()
             if MODE != 'public' or STUDENT or not client_id:
@@ -1748,6 +1805,9 @@ class Handler(SimpleHTTPRequestHandler):
                                                                  bool(body.get('force')) if isinstance(body, dict) else False)
         if path == '/api/words' or API_WORD_CATEGORY.match(path):
             return self.words_api('POST', path)
+        m = API_BOOK_VOICE.match(path)
+        if m:
+            return self.book_voice('POST', *m.groups())
         if path != '/api/recordings':
             return self.denied()
         folder = self.rec_dir()
@@ -2376,6 +2436,9 @@ class Handler(SimpleHTTPRequestHandler):
             return self.change_links('DELETE', path)
         if API_WORD.match(path) or API_WORD_CATEGORY.match(path):
             return self.words_api('DELETE', path)
+        m = API_BOOK_VOICE.match(path)
+        if m:
+            return self.book_voice('DELETE', *m.groups())
         m = API_REC.match(path)
         if m:
             folder = self.rec_dir()

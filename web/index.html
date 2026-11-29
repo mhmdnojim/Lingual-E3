@@ -157,6 +157,7 @@
   <label class="field offline-scope"><span>Generate for</span><select id="offline-scope" class="select">
     <option value="page">Whole current page</option><option value="book">Whole book</option><option value="selected">Selected sentences or audio</option><option value="all">All saved audio</option>
   </select></label>
+  <label class="check" id="offline-share-row" hidden title="The audio is kept with the book: everyone who reads it hears it, on any device, even one without a voice"><input type="checkbox" id="offline-share" checked> Make it part of the book (every reader hears it)</label>
   <div class="offline-generation"><div class="rec-progress offline-progress" id="offline-progress" role="progressbar" aria-label="Generating offline audio" aria-valuemin="0" aria-valuemax="100" hidden><div></div></div><span id="offline-status" class="edit-status" role="status"></span></div>
   <label class="field"><span>Chinese voice</span><select id="chinese-voice-select" class="select"></select></label>
   <label class="field" title="Each sentence and its translation (the language of the Translation tab), one after the other"><span>Read the translation</span><select id="tr-read" class="select"><option value="off">No</option><option value="after">After each sentence</option><option value="before">Before each sentence</option></select></label>

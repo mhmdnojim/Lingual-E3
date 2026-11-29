@@ -59,8 +59,8 @@ function fillVoices(sel, zhSel, recordings = null) {
       }).filter(Boolean)
       : [el('option', { value: '' }, none)]));
   };
-  fill(sel, 'en', 'No English voice on this device', (v) => `${short(v)} (${v.lang}) · ${recordings?.voiceAvailability(v).label || (v.localService ? 'offline on device' : 'checking')}`);
-  fill(zhSel, 'zh', 'No Chinese voice on this device', (v) => `${short(v)} · ${CHINESE_KINDS[chineseKind(v)]} (${v.lang})`);
+  fill(sel, 'en', `No English voice on this device (${speech.describeVoices()})`, (v) => `${short(v)} (${v.lang}) · ${recordings?.voiceAvailability(v).label || (v.localService ? 'offline on device' : 'checking')}`);
+  fill(zhSel, 'zh', `No Chinese voice on this device (${speech.describeVoices()})`, (v) => `${short(v)} · ${CHINESE_KINDS[chineseKind(v)]} (${v.lang})`);
   const zh = speech.currentVoice('zh');
   $('#voice-hint').textContent = !zh
     ? 'No Chinese voice: Chinese cannot be read well. Open this app in Microsoft Edge (natural Chinese voices), or add Chinese in the Windows Settings: Time & language → Speech.'
@@ -247,7 +247,7 @@ class Reader {
       onSkipped: (language) => this.tellOnce(`skip-${language}`, language === 'zh'
         ? 'The Chinese is not read: “EN” (English only) is chosen in the top bar. Choose 中+EN or 中 to hear it.'
         : 'The English is not read: “中” (Chinese only) is chosen in the top bar. Choose 中+EN or EN to hear it.'),
-      onNoVoice: (language) => this.tellOnce(`voice-${language}`, language === 'zh' ? NO_CHINESE_VOICE : 'No English voice on this device.'),
+      onNoVoice: (language) => this.tellOnce(`voice-${language}`, `${language === 'zh' ? NO_CHINESE_VOICE : 'No English voice on this device.'} (This device: ${speech.describeVoices()}.)`),
     });
   }
 
@@ -1715,9 +1715,11 @@ class App {
       this.recordings?.setOfflineVoiceMode(selectedVoiceCached);
       const generate = $('#offline-import');
       generate.hidden = !availability?.canGenerate;
+      $('#offline-share-row').hidden = !(availability?.canGenerate && this.book?.canEdit);
       if (availability?.canGenerate) {
         generate.innerHTML = `${icon('download')}Generate`;
-        generate.title = `Generate ${availability.neural.name} English audio for the chosen scope${en?.localService ? ' — no internet needed' : ' — requires internet once'}`;
+        const langs = settings.languageMode === 'en' ? 'English' : settings.languageMode === 'zh' ? 'Chinese' : 'English and Chinese';
+        generate.title = `Generate ${langs} audio (${availability.neural.name}) for the chosen scope${en?.localService ? ' — no internet needed' : ' — requires internet once'}`;
         generate.setAttribute('aria-label', generate.title);
       }
     };
