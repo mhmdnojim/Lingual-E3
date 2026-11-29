@@ -1696,6 +1696,13 @@ body { height: 100dvh; padding-left: env(safe-area-inset-left); padding-right: e
 :where([data-device="phone"]) body.panel-closed .panel .tab-body { display: none; }
 :where([data-device="phone"]) .sheet-handle { display: grid; place-items: center; height: 18px; cursor: ns-resize; touch-action: none; }
 :where([data-device="phone"]) .sheet-handle span { width: 40px; height: 5px; border-radius: 3px; background: var(--line); }
+.sheet-fold { display: none; }
+/* Phones: a clear button at the top right of the sheet folds it (only the tabs stay) and opens it again. */
+:where([data-device="phone"]) .panel { --fold-h: 30px; }
+:where([data-device="phone"]) .sheet-handle { height: var(--fold-h); }
+:where([data-device="phone"]) .sheet-fold { display: grid; place-items: center; position: absolute; top: 0; right: 8px; width: 40px; height: var(--fold-h); z-index: 1; }
+:where([data-device="phone"]) .sheet-fold .i { transform: rotate(180deg); transition: transform .15s; }
+:where([data-device="phone"]) body.panel-closed .sheet-fold .i { transform: none; }
 :where([data-device="phone"]) .panel .tabs { padding: 0 6px; justify-content: space-around; }
 :where([data-device="phone"]) .panel .tabs [role=tab] { padding: 6px 8px 9px; }
 :where([data-device="phone"]) .drawer { position: fixed; top: var(--topbar-h); left: 0; right: 0; bottom: 0; width: auto; z-index: 30; }

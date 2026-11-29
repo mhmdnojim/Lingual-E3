@@ -86,6 +86,45 @@ if (synth) {
   if (!voices.length) setTimeout(refresh, 400);
 }
 
+// Phones (iPhone, Android) read only after a touch, and drop a sentence spoken at the very moment
+// the one before was cancelled. An iPhone with its ring switch on silent mutes speech too, unless the
+// page's sound is "playback" (Safari 16.4+).
+const UA = navigator.userAgent || '';
+const IOS = /iPhone|iPad|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const MOBILE = IOS || /Android/i.test(UA);
+const kept = new Set(); // (the sentences being spoken: else Safari may forget one, and its end never comes)
+let unlocked = false;
+function unlock() {
+  if (unlocked || !synth || !MOBILE) return;
+  unlocked = true;
+  try { if (IOS && navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* (not there) */ }
+  try {
+    const u = new SpeechSynthesisUtterance(' ');
+    u.volume = 0;
+    if (!synth.speaking && !synth.pending) synth.speak(u); // (the first touch lets the page speak from now on)
+  } catch { /* (no speech) */ }
+  refresh();
+}
+if (synth && MOBILE) {
+  for (const type of ['touchend', 'pointerup', 'click', 'keydown']) {
+    window.addEventListener(type, unlock, { capture: true, once: true, passive: true });
+  }
+}
+
+/** Speak u now; when something was being said (cancelled just now), a moment later on a phone. */
+function utter(u, busy) {
+  kept.add(u);
+  const end = u.onend, error = u.onerror; // (set before: the forgetting is added to them)
+  u.onend = (e) => { kept.delete(u); end?.call(u, e); };
+  u.onerror = (e) => { kept.delete(u); error?.call(u, e); };
+  const go = () => {
+    if (synth.paused) synth.resume(); // (Chrome sometimes leaves the engine paused after cancel())
+    else if (!MOBILE) synth.resume();
+    synth.speak(u);
+  };
+  if (busy && MOBILE) setTimeout(go, 120); else go();
+}
+
 /**
  * Text in pieces of one language each, {lang, text, start}: start is where the piece begins in
  * the text (for the highlight). Spaces, digits and punctuation go with the piece before them (or
@@ -179,6 +218,8 @@ export const speech = {
   speak(text, cb = {}) {
     if (!synth || !text) return false;
     const gen = ++generation;
+    unlock();
+    let busy = synth.speaking || synth.pending;
     synth.cancel();
     const all = pieces(text), mode = this.languageChoice ? settings.languageMode : 'both';
     const queue = all.filter((p) => mode === 'both' || p.lang === mode);
@@ -230,9 +271,8 @@ export const speech = {
         if (gen !== generation || mine !== attempt || e.error === 'interrupted' || e.error === 'canceled') return;
         failed(e);
       };
-      // Chrome sometimes leaves the engine paused after cancel(); resume to be safe.
-      synth.resume();
-      synth.speak(u);
+      utter(u, busy);
+      busy = false;
     };
     const next = () => {
       if (index >= queue.length) { cb.onEnd?.(); return; }
@@ -259,6 +299,8 @@ export const speech = {
     let voice = this.translationVoice(code);
     if (!synth || !text || !voice) return false;
     const gen = ++generation;
+    unlock();
+    let busy = synth.speaking || synth.pending;
     synth.cancel();
     const offline = () => this.translationVoices(code).find((v) => v.localService);
     if (!voice.localService && !navigator.onLine && offline()) { voice = offline(); cb.onFallback?.(voice); }
@@ -275,8 +317,8 @@ export const speech = {
         if (!v.localService && offline()) { cb.onFallback?.(offline()); say(offline()); return; }
         cb.onError?.(e);
       };
-      synth.resume();
-      synth.speak(u);
+      utter(u, busy);
+      busy = false;
     };
     say(voice);
     return true;

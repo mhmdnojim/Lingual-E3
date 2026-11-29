@@ -767,6 +767,12 @@ async function phoneChecks(browser, problems) {
   const h1 = await page.$eval('#panel', (p) => p.getBoundingClientRect().height);
   check('Phone: the panel at the bottom opens and closes from its tabs, and its bar drags it taller', closed && open && h1 > h0 + 100,
     `${Math.round(h0)} → ${Math.round(h1)} px`);
+  // The fold button at the top right of the sheet folds it (only the tabs stay) and opens it again.
+  await page.click('#sheet-fold');
+  const folded = await page.evaluate(() => document.body.classList.contains('panel-closed') && document.querySelector('#sheet-fold').getAttribute('aria-label'));
+  await page.click('#sheet-fold');
+  const unfolded = await page.evaluate(() => !document.body.classList.contains('panel-closed') && document.querySelector('#sheet-fold').getAttribute('aria-label'));
+  check('Phone: the fold button folds the panel and opens it again', folded === 'Open the panel' && unfolded === 'Fold the panel', `${folded} / ${unfolded}`);
 
   // Text list: a double tap on a sentence opens it for correcting.
   const lw = await page.evaluate(() => { const r = document.querySelectorAll('#text-view .sline .w')[12].getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });

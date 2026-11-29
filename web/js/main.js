@@ -1348,6 +1348,8 @@ class App {
   setPanelOpen(open) {
     document.body.classList.toggle('panel-closed', !open);
     $('#btn-panel').setAttribute('aria-pressed', String(open));
+    const fold = $('#sheet-fold'); // (phones: the button that folds the sheet, or opens it again)
+    if (fold) { fold.setAttribute('aria-label', open ? 'Fold the panel' : 'Open the panel'); fold.title = open ? 'Fold the panel: only its tabs stay' : 'Open the panel'; }
     store.set('panel', open);
     this.layoutChanged();
   }
@@ -1382,6 +1384,7 @@ class App {
     };
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
+    $('#sheet-fold')?.addEventListener('click', () => this.setPanelOpen(document.body.classList.contains('panel-closed')));
   }
 
   /**
