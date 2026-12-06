@@ -177,10 +177,17 @@ def _tesseract(png, language='eng'):
             raise OcrError(f"The OCR language pack '{language}' is not installed in Tesseract.")
         raise OcrError(message)
     lines, size = {}, (0, 0)
-    for row in csv.DictReader(io.StringIO(r.stdout.decode('utf-8', 'replace')), delimiter='\t', quoting=csv.QUOTE_NONE):
-        if row['level'] == '1':
+    text = r.stdout.decode('utf-8', 'replace').lstrip('﻿')
+    # (a warning line before the table must not hide its header: "level, page_num, …")
+    rows = text.splitlines()
+    start = next((i for i, line in enumerate(rows) if line.startswith('level\t')), None)
+    if start is None:
+        raise OcrError('Tesseract gave no text table for a page: '
+                       + ((r.stderr.decode('utf-8', 'replace') + ' ' + text).strip()[-200:] or 'empty answer') + '.')
+    for row in csv.DictReader(io.StringIO('\n'.join(rows[start:])), delimiter='\t', quoting=csv.QUOTE_NONE):
+        if row.get('level') == '1':
             size = (int(row['width']), int(row['height']))
-        if row['level'] != '5' or not (row.get('text') or '').strip() or float(row['conf'] or -1) < 0:
+        if row.get('level') != '5' or not (row.get('text') or '').strip() or float(row.get('conf') or -1) < 0:
             continue
         key = (int(row['block_num']), int(row['par_num']), int(row['line_num']))
         lines.setdefault(key, []).append({'t': row['text'].strip(), 'x': int(row['left']), 'y': int(row['top']),
