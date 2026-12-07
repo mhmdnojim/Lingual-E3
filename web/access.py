@@ -24,6 +24,15 @@ FEATURES = {
     'correction': ('Correction mode', 'correcting books'),
     'download_pdf': ('Download the PDF', 'downloading the PDF'),
     'offline': ('Offline use', 'offline use'),
+    'share_links': ('Share books by link', 'sharing books by link'),
+    'public_books': ('Share books with everyone (public library)', 'sharing books with everyone'),
+    'assistant': ('Conversation tutor', 'the conversation tutor'),
+}
+# The groups of the Permissions tab (admin): name -> the features in it, in order.
+GROUPS = {
+    'Books': ['add_books', 'correction', 'download_pdf', 'share_links', 'public_books'],
+    'Reading and learning': ['translation', 'breakdown', 'words', 'assistant'],
+    'Audio and offline': ['my_audio', 'offline'],
 }
 # kind: (name, unit shown, how many of the saved unit make one shown)
 PAID = {
@@ -93,6 +102,43 @@ def set_feature(user_ids, feature, value):
             c.execute('DELETE FROM user_features WHERE user_id = ? AND feature = ?', (uid, feature))
             if value is not None:
                 c.execute('INSERT INTO user_features (user_id, feature, allowed) VALUES (?, ?, ?)', (uid, feature, int(value)))
+    db.transaction(apply)
+
+
+def matrix():
+    """For the Permissions tab: every feature (key, name, group), how each is for everyone, and for each
+    account (not an admin) what it has of its own: {users: [{id, name, email, blocked, own: {key: bool}}]}."""
+    everyone, _ = _switches(EVERYONE)
+    own = {}
+    for r in db.rows('SELECT user_id, feature, allowed FROM user_features WHERE user_id != ?', (EVERYONE,)):
+        own.setdefault(r['user_id'], {})[r['feature']] = bool(r['allowed'])
+    users = [{'id': u['id'], 'name': u['name'], 'email': u['email'], 'blocked': bool(u['disabled']), 'own': own.get(u['id'], {})}
+             for u in db.rows("SELECT id, name, email, disabled FROM users WHERE admin = 0 AND email != 'local' ORDER BY name COLLATE NOCASE LIMIT 5000")]
+    group_of = {f: g for g, keys in GROUPS.items() for f in keys}
+    return {'features': [{'key': f, 'name': name, 'group': group_of.get(f, 'Other'), 'everyone': everyone.get(f, True)}
+                         for f, (name, _) in FEATURES.items()],
+            'users': users}
+
+
+def set_features(user_ids, changes):
+    """Several features at once for these accounts (or 'everyone'): changes {feature: True | False | None}."""
+    if not isinstance(changes, dict) or not changes:
+        raise AccessError('Choose what to change.', 400)
+    for feature, value in changes.items():
+        if feature not in FEATURES:
+            raise AccessError('Unknown feature.', 400)
+        if value not in (True, False, None):
+            raise AccessError('Choose on or off.', 400)
+    ids = [EVERYONE] if user_ids == 'everyone' else [int(i) for i in user_ids]
+    if not ids or len(ids) > 5000:
+        raise AccessError('Choose the accounts.', 400)
+
+    def apply(c):
+        for uid in ids:
+            for feature, value in changes.items():
+                c.execute('DELETE FROM user_features WHERE user_id = ? AND feature = ?', (uid, feature))
+                if value is not None:
+                    c.execute('INSERT INTO user_features (user_id, feature, allowed) VALUES (?, ?, ?)', (uid, feature, int(value)))
     db.transaction(apply)
 
 

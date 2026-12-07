@@ -86,7 +86,8 @@ try {
   assert.deepEqual(await numbers(), made.map((_, i) => i + 1), 'numbered one after the other');
   console.log(`PASS: adding a missed sentence by area: it goes back as number ${k + 1} (not after the selected sentence), the rest numbered on`);
 
-  // 3. The handles of a sentence's frame let go: what is in the new frame is read, to use or not.
+  // 3. The handles of a sentence's frame: the sentence is what is in the new box; the area is read again, at once,
+  //    and the words outside the box are removed (one Undo brings them back).
   const select = () => page.evaluate((k) => { const ed = window.aef.editor, v = window.aef.views[0]; ed.sel = ed.selAt(v, v.doc.sent[k][0]); ed.render(); }, k);
   const drag = async (px) => {
     const h = await page.$eval('.sent-frame .fh-e', (e) => { e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
@@ -97,40 +98,47 @@ try {
     await page.mouse.up();
   };
   const toastText = () => page.$eval('#toast', (t) => t.textContent);
+  const squash = (t) => t.replace(/\s+/g, '');
   await select();
   const last = words.at(-1);
-  read = words; // the same text there: nothing to review
+  read = words; // the same text there: nothing changes
   await drag(12);
-  await page.waitForFunction(() => /read again in its new size/.test(document.querySelector('#toast')?.textContent), { timeout: 5000 });
-  assert.match(await toastText(), new RegExp(`^Sentence ${k + 1} read again in its new size: the same text\\.`));
+  await page.waitForFunction(() => /read again in its new box/.test(document.querySelector('#toast')?.textContent), { timeout: 5000 });
+  assert.match(await toastText(), new RegExp(`^Sentence ${k + 1} is read again in its new box\.`));
   assert.equal(await page.$('.ocr-preview'), null, '(nothing to review)');
-  // A word more in the new frame (as "(2)" before a sentence): offered, then used.
+  assert.deepEqual(await sentences(), made, 'the same text: the sentence is as it was');
+  // A word more in the new box (as "(2)" before a sentence): used at once, no review.
   await select();
   read = [...words, [last[0] + last[2] + 4, last[1], 20, last[3], 'Extra', last[5], 1]];
-  await drag(20);
-  await page.waitForSelector('.ocr-preview .ocr-now', { timeout: 5000 });
-  const offer = await page.evaluate(() => ({
-    title: document.querySelector('.ocr-preview h4').textContent, now: document.querySelector('.ocr-now').textContent,
-    rows: [...document.querySelectorAll('.ocr-preview-line textarea')].map((t) => t.value),
-    buttons: [...document.querySelectorAll('.ocr-preview-actions .btn')].map((b) => b.textContent),
-  }));
-  assert.deepEqual(offer, { title: `Sentence ${k + 1} read again in its new size`, now: `Now: ${made[k]}`, rows: [`${made[k]} Extra`],
-    buttons: ['Use the new text', 'Keep the text as it is'] });
-  await page.click('.ocr-preview .btn.primary');
+  await drag(40);
   await saved();
+  assert.equal(await page.$('.ocr-preview'), null, '(no review: it is used at once)');
   const longer = [...made];
   longer[k] = `${made[k]} Extra`;
-  assert.deepEqual(await sentences(), longer, `sentence ${k + 1} has the words of its new frame, in its place`);
+  assert.deepEqual(await sentences(), longer, `sentence ${k + 1} has the words of its new box, in its place`);
   assert.deepEqual(await numbers(), made.map((_, i) => i + 1), 'numbered one after the other');
-  // Kept: the text stays.
+  // A smaller box: the words outside it are removed from the sentence (the others read again inside).
   await select();
-  read = [...words, [last[0] + last[2] + 4, last[1], 20, last[3], 'Other', last[5], 1]];
-  await drag(8);
-  await page.waitForSelector('.ocr-preview .ocr-now', { timeout: 5000 });
-  await page.evaluate(() => [...document.querySelectorAll('.ocr-preview-actions .btn')].find((b) => b.textContent === 'Keep the text as it is').click());
-  await saved();
-  assert.deepEqual(await sentences(), longer, 'kept: the text as it was');
-  console.log(`PASS: a sentence's frame changed: its new frame read again; the same text: nothing to do; else used (sentence ${k + 1}, its number kept) or kept`);
+  const shrunk = await page.evaluate(async (k) => {
+    const ed = window.aef.editor, v = window.aef.views[0];
+    const ws = v.doc.words.slice(...v.doc.sent[k]).filter((w) => w[2] > 0);
+    const x = Math.min(...ws.map((w) => w[0])), y = Math.min(...ws.map((w) => w[1]));
+    const right = ws.reduce((p, q) => (p[0] + p[2] >= q[0] + q[2] ? p : q)); // (the word furthest right: its box is cut)
+    const to = { x, y, w: right[0] + right[2] - x - right[2] * 0.8, h: Math.max(...ws.map((w) => w[1] + w[3])) - y };
+    const inside = ws.filter((w) => w[0] + w[2] / 2 >= to.x && w[0] + w[2] / 2 <= to.x + to.w && w[1] + w[3] / 2 >= to.y && w[1] + w[3] / 2 <= to.y + to.h);
+    window.__inside = inside.map((w) => [...w]);
+    ed.reframe(v, ed.sel, to);
+    return { all: ws.length, inside: inside.length };
+  }, k);
+  assert.ok(shrunk.inside < shrunk.all, 'the smaller box leaves a word out');
+  read = (await page.evaluate(() => window.__inside)).map((w) => [w[0], w[1], w[2], w[3], w[4], w[5], 1]);
+  await page.evaluate((k) => { const ed = window.aef.editor, v = window.aef.views[0]; ed.sel = ed.selAt(v, v.doc.sent[k][0]); }, k);
+  await page.waitForFunction(() => /outside it (was|were) removed/.test(document.querySelector('#toast')?.textContent), { timeout: 5000 });
+  const cut = await sentences();
+  assert.equal(squash(cut[k]), squash(read.map((w) => w[4]).join('')), 'only the words inside the box are left');
+  assert.equal(cut.length, made.length, 'the other sentences are as they were');
+  await page.evaluate(() => window.aef.editor.undo?.());
+  console.log(`PASS: a sentence's frame resized: its box is read again at once (sentence ${k + 1}, its number kept); words outside it are removed`);
 
   // 4. Paragraphs read in the area (the rows of a list of new words: its word, then its meaning): as read.
   const now = await area();

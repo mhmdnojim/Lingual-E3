@@ -1,8 +1,8 @@
-// Making a book, step by step (web/js/library.js stepper, wizard…; web/js/designs.js onApplyPage):
-//  - every window of a new book shows its steps (add the file … finish), the one now marked;
+// Making a book, step by step, in ONE panel (web/js/wizard.js, library.js; designs.js onApplyPage):
+//  - the steps are shown above (add the file … finish), the one now marked; each step is a page of the panel;
 //  - a page opened in the page layouts that had no saved boxes is read and saved by itself;
-//  - once the book is made, "Next: audio & video" leads through audio and video, voice and sharing, to
-//    "Your book is ready"; from there the page layouts open again.
+//  - building the book slides to its own page; Next / Previous slide the pages (nothing is closed: the page
+//    layouts stay in the panel and open again from the steps above); Finish closes the panel and opens the book.
 // Run: node web/tests/wizard-test.mjs
 import assert from 'node:assert/strict';
 
@@ -58,49 +58,69 @@ try {
   await page.click('#library [role="tab"][data-scope="mine"]');
   await page.waitForSelector(`.book-card[data-id="${book.id}"] .bc-cover`);
 
-  // ---- The Add a book window shows the steps.
-  await page.click('#btn-add-book, [data-act="add-book"], .lib-add').catch(() => {});
-  const stepsOf = () => page.$$eval('.wizard-steps .wizard-step', (items) => items.map((li) => ({ t: li.textContent.replace(/^[✓\d]+/, ''), cls: li.className.replace('wizard-step ', '') })));
-
-  // ---- The page layouts: steps above, a page opened is saved by itself.
+  // ---- The page layouts, in the panel: the steps above, a page opened is saved by itself.
+  const stepsOf = () => page.$$eval('.wizard > .wizard-steps .wizard-step', (items) => items.map((li) => ({ t: li.textContent.replace(/^[✓\d]+/, ''), cls: li.className.replace('wizard-step ', '').split(' ')[0] })));
+  const slideAt = () => page.$eval('.wizard-track', (t) => t.style.transform);
+  const shown = () => page.$$eval('.wizard-slide', (slides) => slides.filter((s) => !s.inert).map((s) => s.dataset.step));
   await page.click(`.book-card[data-id="${book.id}"] .bc-cover`);
-  await page.waitForSelector('.design-editor.has-steps .wizard-steps', { timeout: 20000 });
+  await page.waitForSelector('.wizard .wizard-slide[data-step="layout"] .design-editor', { timeout: 20000 });
+  assert.equal(await page.$$eval('.wizard-steps', (n) => n.length), 1, 'one list of steps');
+  assert.equal(await page.$('.design-editor .wizard-steps'), null, '(not inside the editor)');
   const steps = await stepsOf();
   assert.deepEqual(steps.map((s) => s.t), ['Add the file', 'Check the pages', 'Build the book', 'Audio & video', 'Voice & sharing', 'Finish']);
   assert.deepEqual(steps.map((s) => s.cls), ['done', 'now', 'next', 'next', 'next', 'next']);
+  assert.deepEqual(await shown(), ['layout']);
+  assert.equal(await slideAt(), 'translateX(-100%)');
   const saved = async () => Object.keys((await api('GET', `/api/books/${book.id}/designs`)).pageAreas || {});
   for (let i = 0; i < 100 && !(await saved()).includes('1'); i++) await sleep(200);
   assert.ok((await saved()).includes('1'), `page 1 is read and its boxes saved by itself (${await saved()})`);
   await page.evaluate(() => [...document.querySelectorAll('.design-editor button')].find((b) => /Next/.test(b.textContent) && /→|Next/.test(b.textContent))?.click());
   for (let i = 0; i < 100 && !(await saved()).includes('2'); i++) await sleep(200);
   assert.ok((await saved()).includes('2'), `page 2 too, when opened (${await saved()})`);
-  console.log('PASS: steps above the layouts; a page opened is read and saved by itself');
+  console.log('PASS: one panel with the steps above; a page opened is read and saved by itself');
 
-  // ---- Build the book; then the steps go on.
+  // ---- Build the book: its own page slides in; then Next goes on.
   await page.evaluate(() => [...document.querySelectorAll('.layout-apply-buttons .btn')].find((b) => /build the book/i.test(b.textContent))?.click());
-  await page.waitForFunction(() => /Next: audio & video/.test(document.querySelector('.layout-finish')?.textContent || ''), { timeout: 120000 });
-  assert.equal((await stepsOf())[2].cls, 'done', 'the build step is done');
-  await page.click('.layout-finish');
-  const title = () => page.$eval('#md-title', (n) => n.textContent);
-  await page.waitForSelector('.wizard-page');
-  assert.match(await title(), /^Audio and video/);
-  assert.equal((await stepsOf())[3].cls, 'now');
-  const next = () => page.evaluate(() => [...document.querySelectorAll('.wizard-page .form-buttons .btn.primary')].map((b) => b.click()).length);
-  await next();
-  await page.waitForFunction(() => /^Voice and sharing/.test(document.querySelector('#md-title')?.textContent || ''));
+  await page.waitForFunction(() => /The book is ready/.test(document.querySelector('.wizard-slide[data-step="build"]')?.textContent || ''), { timeout: 120000 });
+  assert.deepEqual(await shown(), ['build']);
+  assert.equal(await slideAt(), 'translateX(-200%)', 'the build page slid in');
+  assert.deepEqual((await stepsOf()).map((x) => x.cls), ['done', 'done', 'now', 'next', 'next', 'next'], 'the build step is the one now');
+  const tap = (sel) => page.evaluate((q) => document.querySelector(q).click(), sel);
+  const shot = (name) => (process.env.SHOTS ? page.screenshot({ path: `${process.env.SHOTS}/${name}.png` }) : null); // (SHOTS=folder: pictures to look at)
+  await shot('wizard-1-build');
+  await tap('.wizard-slide[data-step="build"] [data-act="next"]');
+  assert.equal(await slideAt(), 'translateX(-300%)');
+  assert.deepEqual(await shown(), ['media']);
+  assert.match(await page.$eval('.wizard-slide[data-step="media"]', (n) => n.textContent), /Audio and video/);
+  await sleep(600); await shot('wizard-2-media');
+  assert.ok(await page.$('.wizard-slide[data-step="layout"] .design-editor'), 'nothing was closed: the page layouts are still in the panel');
+  await tap('.wizard-slide[data-step="media"] [data-act="next"]');
+  assert.deepEqual(await shown(), ['voice']);
   assert.equal((await stepsOf())[4].cls, 'now');
-  await next();
-  await page.waitForFunction(() => /^Your book is ready/.test(document.querySelector('#md-title')?.textContent || ''));
-  assert.equal((await stepsOf())[5].cls, 'now');
+  await tap('.wizard-slide[data-step="voice"] [data-act="next"]');
+  assert.deepEqual(await shown(), ['done']);
+  assert.equal(await slideAt(), 'translateX(-500%)');
   assert.deepEqual((await stepsOf()).slice(0, 5).map((s) => s.cls), ['done', 'done', 'done', 'done', 'done']);
-  console.log('PASS: after the build: audio & video, voice & sharing, finish');
+  console.log('PASS: build, audio & video, voice & sharing, finish: each a page that slides in');
 
-  // ---- Another change: the page layouts open again from there.
-  await page.evaluate(() => [...document.querySelectorAll('.wizard-actions .btn')].find((b) => /page layouts again/.test(b.textContent))?.click());
-  await page.waitForSelector('.design-editor.has-steps', { timeout: 20000 });
+  // ---- Previous slides back; the steps above open any step; the page layouts open again.
+  await tap('.wizard-slide[data-step="done"] [data-act="back"]');
+  assert.deepEqual(await shown(), ['voice']);
+  assert.equal(await slideAt(), 'translateX(-400%)', 'back: the other way');
+  await page.evaluate(() => document.querySelector('.wizard-step[data-step="layout"] .wizard-link').click());
+  assert.deepEqual(await shown(), ['layout']);
   assert.equal((await stepsOf())[1].cls, 'now');
+  assert.ok(await page.$eval('.wizard-slide[data-step="layout"] .design-editor', (n) => !!n.offsetParent), 'the page layouts are shown again');
+  await page.evaluate(() => document.querySelector('.wizard-step[data-step="done"] .wizard-link').click());
+  assert.deepEqual(await shown(), ['done']);
+  console.log('PASS: Previous slides back; the steps above open the page layouts again');
+
+  // ---- Finish: the panel closes and the book opens.
+  await tap('.wizard-slide[data-step="done"] [data-act="next"]');
+  await page.waitForFunction((id) => !document.querySelector('.wizard') && window.aef.book?.id === id, { timeout: 15000 }, book.id);
+  assert.match(await page.evaluate(() => location.hash), new RegExp(`^#/${book.id}/`));
   assert.deepEqual(errors, [], errors.join(' ; '));
-  console.log('PASS: the page layouts open again from the last step');
+  console.log('PASS: Finish closes the panel and shows the book');
 } finally {
   await browser?.close();
   await stopServer(server);

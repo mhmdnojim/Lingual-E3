@@ -7,6 +7,8 @@ import { designEditor, framed } from './designs.js';
 import { speechDialog } from './transcription.js';
 import { requestAILayout } from './layout-ai.js';
 import { usersAdmin } from './admin-users.js';
+import { permissionsAdmin } from './admin-permissions.js';
+import { Wizard, wizardPage } from './wizard.js';
 import { giveBooksPanel, giveBooksLoad } from './give-books.js';
 import { plansAdmin, plansDialog } from './plans.js';
 import { servicesAdmin } from './admin-services.js';
@@ -105,20 +107,6 @@ function step(title, node) {
   if (!$('#md-body').closest('dialog').open) { openDialog(title, node); return; }
   $('#md-title').textContent = title;
   $('#md-body').replaceChildren(node);
-}
-
-// The steps of a new book, shown above every window of it (stepper): the earlier ones can be opened again.
-const STEPS = [['file', 'Add the file'], ['layout', 'Check the pages'], ['build', 'Build the book'],
-  ['media', 'Audio & video'], ['voice', 'Voice & sharing'], ['done', 'Finish']];
-/** current: the number of the step now (0 …); go: {step key: what opening that earlier step does}. */
-function stepper(current, go = {}, also = []) {
-  return el('ol', { class: 'wizard-steps', 'aria-label': 'The steps of making a book' }, ...STEPS.map(([key, label], i) => {
-    const state = i < current || (also.includes(key) && i !== current) ? 'done' : i === current ? 'now' : 'next';
-    const inside = [el('span', { class: 'wizard-n' }, state === 'done' ? '✓' : String(i + 1)), el('span', { class: 'wizard-t' }, label)];
-    const open = go[key];
-    return el('li', { class: `wizard-step ${state}`, ...(state === 'now' ? { 'aria-current': 'step' } : {}) },
-      open && state !== 'now' ? el('button', { type: 'button', class: 'wizard-link', title: `Go to: ${label}`, onclick: open }, ...inside) : el('span', { class: 'wizard-label' }, ...inside));
-  }));
 }
 
 const when = (t) => new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -799,7 +787,7 @@ export class Library {
    * public, give a private copy to chosen accounts. Anyone else, their own book: a link that works one time.
    */
   shareRows(own, b) {
-    if (!own || b.disc || own.status !== 'ready' || !own.canEdit || !this.user) return [];
+    if (!own || b.disc || own.status !== 'ready' || !own.canEdit || !this.user || this.me.features?.share_links === false) return [];
     if (this.user.admin) {
       return [['Share link…', 'link', () => this.shareLink(own)],
         own.visibility === 'public' ? null : ['Make this book public', 'books', () => this.makePublic(own)],
@@ -1287,7 +1275,6 @@ export class Library {
     // The tabs and the two buttons stay at the top while the rest scrolls; then the file, the
     // languages of its pages, and its title and author (filled in from the file's name).
     const form = el('form', { class: 'lib-form add-form' },
-      stepper(0),
       el('div', { class: 'add-bar' },
         el('div', { class: 'add-bar-row' }, seg,
           el('div', { class: 'form-buttons' }, el('button', { class: 'btn', type: 'button', onclick: closeDialog }, 'Cancel'), go)),
@@ -1327,7 +1314,7 @@ export class Library {
         go.disabled = false;
       }
     });
-    openDialog('Add a book', form);
+    this.wizardAt(0, form, 'Add a book');
     (parts[kind].matches('.file-drop') ? parts[kind] : title).focus({ preventScroll: true });
   }
 
@@ -1336,7 +1323,7 @@ export class Library {
     const book = await api('POST', '/api/books', { kind: d.kind === 'word' ? 'pdf' : d.kind, title: d.title, author: d.author, ...d.place, ...d.share, importOptions: d.options });
     const bar = el('div', { class: 'rec-progress' }, el('div'));
     const stage = el('p', { class: 'hint' }, 'Sending…');
-    form.replaceChildren(stepper(0), el('h3', { class: 'lib-progress-title' }, d.title), bar, stage);
+    form.replaceChildren(el('h3', { class: 'lib-progress-title' }, d.title), bar, stage);
     const show = (frac, text) => { bar.firstChild.style.width = `${Math.round(frac * 100)}%`; stage.textContent = text; };
     const src = (part) => `/api/books/${book.id}/source/${part}`;
     try {
@@ -1371,8 +1358,8 @@ export class Library {
     const bar = el('div', { class: 'rec-progress' }, el('div'));
     const stage = el('p', { class: 'hint' }, openLayouts
       ? 'Preparing page layouts. The editor reads each page as you review it…' : 'Making a sample of the pages…');
-    const view = el('div', { class: 'lib-form' }, openLayouts ? stepper(1) : null, el('h3', { class: 'lib-progress-title' }, book.title), bar, stage);
-    step(openLayouts ? `Preparing page layouts: ${book.title}` : `Sample: ${book.title}`, view);
+    const view = el('div', { class: 'lib-form' }, el('h3', { class: 'lib-progress-title' }, book.title), bar, stage);
+    if (openLayouts) this.wizardAt(1, view, `Page layouts: ${book.title}`); else step(`Sample: ${book.title}`, view);
     let s;
     try {
       s = start ? await api('POST', `/api/books/${book.id}/${openLayouts ? 'layouts' : 'preview'}`,
@@ -1397,7 +1384,7 @@ export class Library {
           el('div', { class: 'form-buttons' },
             el('button', { class: 'btn', type: 'button', onclick: () => { closeDialog(); if (!returnToReader) this.setScope('mine'); } }, 'Close'),
             el('button', { class: 'btn primary', type: 'button', onclick: () => this.sample(book, options, { openLayouts: true, returnToReader }) }, 'Try again')));
-        step(`Could not prepare layouts: ${book.title}`, panel);
+        this.wizardAt(1, panel, `Page layouts: ${book.title}`);
       } else this.review(book, s, options, { returnToReader });
     }
   }
@@ -1456,9 +1443,10 @@ export class Library {
    *  closed the reader goes to the page the window was on. */
   async editLayouts(book, options = book.importOptions || {}, n, { returnToReader = false, readerPage = null } = {}) {
     const bar = el('div', { class: 'rec-progress offline-progress busy' }, el('div'));
-    const loading = el('div', { class: 'lib-form' }, stepper(1), el('h3', { class: 'lib-progress-title' }, book.title), bar,
+    const loading = el('div', { class: 'lib-form' }, el('h3', { class: 'lib-progress-title' }, book.title), bar,
       el('p', { class: 'hint' }, 'Preparing the page images and paragraph editor…'));
-    step(`Preparing page layouts: ${book.title}`, loading);
+    this.wizardAt(1, loading, `Page layouts: ${book.title}`);
+    this.wizardBook(book, options);
     let info;
     try { info = await api('GET', `/api/books/${book.id}/designs`); }
     catch (err) {
@@ -1482,15 +1470,14 @@ export class Library {
       }, { once: true });
     }
     let layoutNode = null, sentencesChanged = false;
-    // The steps of the book above the editor; a new book (not made yet) goes on to its audio and video once it is made.
-    const wizardFlow = book.status !== 'ready' && !returnToReader;
-    const stepsBox = el('div', { class: 'wizard-box' });
-    const drawSteps = () => stepsBox.replaceChildren(stepper(1, this.wizardGo(book, options, book.status === 'ready'), book.status === 'ready' ? ['build'] : []));
-    drawSteps();
+    // The steps are one panel: when the book is made, "Next" slides on to its audio and video (not for the reader's own editing).
+    const wizardFlow = !returnToReader;
     layoutNode = designEditor({
-      steps: stepsBox,
-      finishLabel: () => (wizardFlow && book.status === 'ready' ? 'Next: audio & video' : 'Finished: go to the app'),
-      onFinished: () => { if (wizardFlow && book.status === 'ready') this.wizardMedia(book, options); else { closeDialog(); if (!returnToReader) this.setScope('mine'); } },
+      finishLabel: () => (wizardFlow ? 'Next: audio & video' : 'Finished: go to the app'),
+      onFinished: () => {
+        if (!wizardFlow) { closeDialog(); return; }
+        if (book.status === 'ready') this.wizardGoto(3); else toast('Build the book first: press “Apply changes & build the book”.');
+      },
       onApplyPage: async (pageN, designs, pageAreas, report) => {
         await api('PUT', `/api/books/${book.id}/designs`, { designs, pageAreas });
         if (book.status === 'ready') await this.makePages(book, [pageN], report, { quiet: true });
@@ -1538,12 +1525,18 @@ export class Library {
       onSave: async (designs, pageAreas, reportProgress, pages = null) => {
         await api('PUT', `/api/books/${book.id}/designs`, { designs, pageAreas });
         if (pages && book.status === 'ready') await this.makePages(book, pages, reportProgress);
-        else await this.makeAll(book, options, n, { stayInLayouts: true, reportProgress });
-        drawSteps();
+        else {
+          // The first making of the book: its own step of the panel, with its progress; then on to the next one.
+          const build = this.wizardBuild(book);
+          try {
+            await this.makeAll(book, options, n, { stayInLayouts: true, reportProgress: (m) => { reportProgress?.(m); build.say(m); } });
+            build.done();
+          } catch (err) { build.fail(err.message); throw err; }
+        }
         return true;
       },
     });
-    step(`Page layouts: ${book.title}`, layoutNode);
+    this.wizardAt(1, layoutNode, `Page layouts: ${book.title}`);
   }
 
   async designs(book, _sample, questions, n, { returnToReader = false } = {}) {
@@ -1571,7 +1564,7 @@ export class Library {
   async makeAll(book, options, pageN = '1', { stayInLayouts = false, reportProgress = null } = {}) {
     const bar = stayInLayouts ? null : el('div', { class: 'rec-progress' }, el('div'));
     const stage = el('p', { class: 'hint' }, 'Starting…');
-    const view = stayInLayouts ? null : el('div', { class: 'lib-form' }, stepper(2), el('h3', { class: 'lib-progress-title' }, book.title), bar, stage);
+    const view = stayInLayouts ? null : el('div', { class: 'lib-form' }, el('h3', { class: 'lib-progress-title' }, book.title), bar, stage);
     if (!stayInLayouts) step(`Making the pages: ${book.title}`, view);
     const show = (frac, text) => {
       if (stayInLayouts) reportProgress?.(`${text}${frac < 1 ? ` (${Math.round(frac * 100)}%)` : ''}`);
@@ -1609,65 +1602,120 @@ export class Library {
     this.app.go(book.id, pageN || '1');
   }
 
-  // ---------------------------------------------------------------- The last steps of a new book
+  // ---------------------------------------------------------------- The steps of a new book: one panel (js/wizard.js)
 
-  /** What each earlier step of the book does when its name is clicked (the later ones only when the book is made). */
-  wizardGo(book, options, made = book.status === 'ready') {
-    return { layout: () => this.editLayouts(book, options),
-      ...(made ? { media: () => this.wizardMedia(book, options), voice: () => this.wizardVoice(book, options), done: () => this.wizardDone(book, options) } : {}) };
+  /** Put the page of a step in the panel (opened when there is none) and slide to it. */
+  wizardAt(index, node, title) {
+    if (!this.wiz?.open) {
+      this.wiz = new Wizard(title || 'Add a book');
+      this.wiz.canGo = (i) => this.wiz.filled(i) || (this.wiz.ctx?.book.status === 'ready' && i >= 3);
+      this.wiz.onGo = (i) => this.wizardGoto(i);
+    } else if (title) this.wiz.setTitle(title);
+    this.wiz.put(index, node);
+    this.wiz.show(index);
+    return this.wiz;
   }
 
-  /** One of the last steps: its steps above, a title, what it is for, what it has, and Back / Next. */
-  wizardPage(book, options, index, title, text, content, { back, next, nextLabel }) {
-    const panel = el('div', { class: 'lib-form wizard-page' }, stepper(index, this.wizardGo(book, options, true), ['build']),
-      el('h3', { class: 'lib-progress-title' }, title), el('p', { class: 'hint' }, text), ...content,
-      el('div', { class: 'form-buttons' },
-        el('button', { class: 'btn', type: 'button', onclick: back }, 'Back'), el('span', { class: 'push' }),
-        next ? el('button', { class: 'btn primary', type: 'button', onclick: next }, nextLabel) : null));
-    step(`${title}: ${book.title}`, panel);
+  /** The panel is for this book (its options): the steps already done are ticked. */
+  wizardBook(book, options) {
+    if (!this.wiz?.open) return;
+    this.wiz.ctx = { book, options };
+    this.wiz.markDone(0, ...(book.status === 'ready' ? [2] : []));
+  }
+
+  /** Open a step from the steps above (a step that has no page yet is made, when the book is made). */
+  wizardGoto(i) {
+    const w = this.wiz;
+    if (!w?.open) return;
+    if (w.filled(i)) { w.show(i); return; }
+    if (w.ctx?.book.status !== 'ready') return;
+    if (i === 3) this.wizardMedia(); else if (i === 4) this.wizardVoice(); else if (i === 5) this.wizardDone();
+  }
+
+  /** Previous: the step before (the build step is skipped when the book was made before). */
+  wizardBack(i) { this.wiz.show(i - 1 === 2 && !this.wiz.filled(2) ? 1 : i - 1); }
+
+  /** Step 3: the making of the book (its progress); {say, done, fail}. */
+  wizardBuild() {
+    const bar = el('div', { class: 'rec-progress offline-progress busy' }, el('div'));
+    const stage = el('p', { class: 'hint', role: 'status' }, 'Starting…');
+    const buttons = el('div', { class: 'form-buttons' });
+    this.wizardAt(2, el('div', { class: 'lib-form wizard-page' }, el('h3', { class: 'lib-progress-title' }, 'Building the book'),
+      el('p', { class: 'hint' }, 'Every page is read and saved. A long book takes several minutes: keep this window open.'), bar, stage, buttons));
+    const back = el('button', { class: 'btn', type: 'button', dataset: { act: 'back' }, onclick: () => this.wiz.show(1) }, 'Previous');
+    return {
+      say: (message) => {
+        const pct = /\((\d+)%\)/.exec(message);
+        bar.classList.toggle('busy', !pct); bar.classList.toggle('offline-progress', !pct);
+        bar.firstChild.style.width = pct ? `${pct[1]}%` : '';
+        stage.textContent = message;
+      },
+      done: () => {
+        bar.classList.remove('busy', 'offline-progress'); bar.firstChild.style.width = '100%';
+        stage.textContent = 'The book is ready.';
+        this.wiz.markDone(2);
+        buttons.replaceChildren(back, el('span', { class: 'push' }),
+          el('button', { class: 'btn primary', type: 'button', dataset: { act: 'next' }, onclick: () => this.wizardGoto(3) }, 'Next: audio & video'));
+      },
+      fail: (message) => {
+        bar.classList.remove('busy', 'offline-progress');
+        stage.textContent = `The book could not be made: ${message}`;
+        stage.classList.add('form-msg');
+        buttons.replaceChildren(back);
+      },
+    };
   }
 
   /** Step 4: the audio and video of the book (the recordings that go with its pages). */
-  wizardMedia(book, options) {
-    this.wizardPage(book, options, 3, 'Audio and video',
-      'Optional. Add the recordings that go with the book (a folder or files of MP3, MP4 …). They are matched to its pages and shown as buttons on them. You can skip this and add them later in the book’s Settings.',
-      [this.mediaBox(book)],
-      { back: () => this.editLayouts(book, options), next: () => this.wizardVoice(book, options), nextLabel: 'Next: voice and sharing' });
+  wizardMedia() {
+    const { book } = this.wiz.ctx;
+    if (!this.wiz.filled(3)) {
+      this.wiz.put(3, wizardPage({ title: 'Audio and video',
+        text: 'Optional. Add the recordings that go with the book (a folder or files of MP3, MP4 …). They are matched to its pages and shown as buttons on them. You can skip this and add them later in the book’s Settings.',
+        content: [this.mediaBox(book)], back: () => this.wizardBack(3), next: () => this.wizardGoto(4), nextLabel: 'Next: voice and sharing' }));
+    }
+    this.wiz.show(3);
   }
 
   /** Step 5: the voice of the book (its audio for every reader) and who may see it. */
-  wizardVoice(book, options) {
-    const open = async (tab) => {
-      closeDialog();
-      this.scope = 'mine'; store.set('libScope', 'mine');
-      this.app.forgetBook(book.id);
-      await this.app.go(book.id, '1');
-      await this.app.pageReady;
-      if (tab) this.app.openSettings?.(tab);
-    };
-    this.wizardPage(book, options, 4, 'Voice and sharing',
-      'Optional. The book is read aloud by the voice of each reader’s device. To give every reader the same natural voice — also on a phone that has none — make the book’s audio: it is kept with the book.',
-      [el('div', { class: 'wizard-actions' },
-        el('button', { class: 'btn', type: 'button', onclick: () => open('voice') }, 'Make the book’s audio (opens the book at Settings → Voice)'),
-        el('button', { class: 'btn', type: 'button', onclick: () => this.settings(book) }, 'Settings and sharing (public or private, licence)'))],
-      { back: () => this.wizardMedia(book, options), next: () => this.wizardDone(book, options), nextLabel: 'Next: finish' });
+  wizardVoice() {
+    const { book } = this.wiz.ctx;
+    if (!this.wiz.filled(4)) {
+      const openAt = async (tab) => {
+        await this.wizardFinish();
+        await this.app.pageReady;
+        if (tab) this.app.openSettings?.(tab);
+      };
+      const here = el('div', { class: 'wizard-here' }); // (the settings of the book, in this page)
+      this.wiz.put(4, wizardPage({ title: 'Voice and sharing',
+        text: 'Optional. The book is read aloud by the voice of each reader’s device. To give every reader the same natural voice — also on a phone that has none — make the book’s audio: it is kept with the book.',
+        content: [el('div', { class: 'wizard-actions' },
+          el('button', { class: 'btn', type: 'button', onclick: () => openAt('voice') }, 'Make the book’s audio (opens the book at Settings → Voice)'),
+          el('button', { class: 'btn', type: 'button', onclick: () => this.settings(book, { into: (form) => here.replaceChildren(form), done: () => here.replaceChildren() }) },
+            'Settings and sharing (public or private, licence)')), here],
+        back: () => this.wizardBack(4), next: () => this.wizardGoto(5), nextLabel: 'Next: finish' }));
+    }
+    this.wiz.show(4);
   }
 
-  /** Step 6: the book is ready; open it, or go back to change its layouts again. */
-  wizardDone(book, options) {
-    const open = async () => {
-      closeDialog();
-      this.scope = 'mine'; store.set('libScope', 'mine');
-      this.app.forgetBook(book.id);
-      this.app.go(book.id, '1');
-    };
-    this.wizardPage(book, options, 5, 'Your book is ready',
-      'You can open it now. If you change your mind later, open its page layouts again: only the pages you change are made again.',
-      [el('div', { class: 'wizard-actions' },
-        el('button', { class: 'btn primary', type: 'button', onclick: open }, 'Open the book'),
-        el('button', { class: 'btn', type: 'button', onclick: () => this.editLayouts(book, options) }, 'Change the page layouts again'),
-        el('button', { class: 'btn', type: 'button', onclick: () => this.wizardMedia(book, options) }, 'Add audio and video'))],
-      { back: () => this.wizardVoice(book, options) });
+  /** Step 6: the book is ready. Finish opens it; the steps above stay open to change the layouts again. */
+  wizardDone() {
+    if (!this.wiz.filled(5)) {
+      this.wiz.put(5, wizardPage({ title: 'Your book is ready',
+        text: 'Press Finish to open the book. Changed your mind? Click “Check the pages” above to change the page layouts again: only the pages you change are made again.',
+        back: () => this.wizardBack(5), next: () => this.wizardFinish(), nextLabel: 'Finish' }));
+    }
+    this.wiz.show(5);
+  }
+
+  /** The last step is done: the panel closes and the book opens. */
+  async wizardFinish() {
+    const book = this.wiz?.ctx?.book;
+    closeDialog();
+    if (!book) return;
+    this.scope = 'mine'; store.set('libScope', 'mine');
+    this.app.forgetBook(book.id);
+    await this.app.go(book.id, '1');
   }
 
   /** An unfinished book (PDF, photos): check its sample (or the one being made), or make one. */
@@ -1680,7 +1728,9 @@ export class Library {
 
   // ---------------------------------------------------------------- A book's settings, sharing it
 
-  async settings(b) {
+  /** into(form): the form is put there (a page of the steps' panel), done() when it is closed; else it is a dialog. */
+  async settings(b, { into = null, done = null } = {}) {
+    const leave = () => { if (into) done?.(); else closeDialog(); };
     this.branchList ??= await api('GET', '/api/branches').catch(() => null); // (opened in a book, the library not seen yet)
     const lic = this.me.licenses || {};
     const f = (v) => el('input', { type: 'text', class: 'input', value: v || '', maxlength: 300 });
@@ -1723,7 +1773,7 @@ export class Library {
         b.status === 'error' && b.kind === 'text' ? el('button', { class: 'btn', type: 'button', onclick: () => this.makeAgain(b) }, 'Try again') : null,
         b.pdf ? el('a', { class: 'btn pdf-download', href: b.pdf, download: '', title: 'The book’s PDF, with the pictures you replaced' }, 'Download the PDF') : null,
         el('span', { class: 'push' }),
-        el('button', { class: 'btn', type: 'button', onclick: closeDialog }, 'Cancel'),
+        el('button', { class: 'btn', type: 'button', onclick: leave }, 'Cancel'),
         el('button', { class: 'btn primary', type: 'submit' }, 'Save')));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1738,11 +1788,11 @@ export class Library {
       try {
         await api('PUT', `/api/books/${b.id}`, body);
       } catch (err) { msg.textContent = err.message; return; }
-      closeDialog();
+      leave();
       toast(pub.checked ? 'Saved. The book is in the public library.' : 'Saved.');
       this.changed(b.id);
     });
-    openDialog(`Settings: ${b.title}`, form);
+    if (into) into(form); else openDialog(`Settings: ${b.title}`, form);
   }
 
   /**
@@ -2282,7 +2332,7 @@ export class Library {
   async renderAdmin(gen) {
     const body = $('#lib-body');
     const codes = Boolean(this.me.subscription?.required);
-    const parts = [['users', 'Users'], ['books', 'Books and reports'], ['give', 'Give books'], ...(codes ? [['plans', 'Plans and payments'], ['codes', 'Access codes']] : []),
+    const parts = [['users', 'Users'], ['permissions', 'Permissions'], ['books', 'Books and reports'], ['give', 'Give books'], ...(codes ? [['plans', 'Plans and payments'], ['codes', 'Access codes']] : []),
       ['stats', 'Statistics'], ...(this.user?.owner ? [['api', 'API']] : [])];
     let part = store.get('adminTab', 'users');
     if (!parts.some(([k]) => k === part)) part = 'users';
@@ -2292,6 +2342,10 @@ export class Library {
     if (part === 'users') {
       body.replaceChildren(el('div', { class: 'admin' }, bar,
         usersAdmin({ me: this.me.user, plans: codes, openDialog: showDialog, closeDialog })));
+      return;
+    }
+    if (part === 'permissions') {
+      body.replaceChildren(el('div', { class: 'admin' }, bar, permissionsAdmin()));
       return;
     }
     if (part === 'give') {

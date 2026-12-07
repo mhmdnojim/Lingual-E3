@@ -99,6 +99,9 @@ try {
   const saved = await api('GET', `/api/books/${book.id}/designs`);
   assert.equal(saved.pageAreas['1'].length, count - 1, 'Apply saves the merged boxes before rebuilding the book');
   assert.ok(await page.$('.design-editor'), 'Applying the merge keeps the editor open');
+  // (the first making of the book slid the panel to its Build page: back to the page layouts by the steps above)
+  await page.evaluate(() => document.querySelector('.wizard-step[data-step="layout"] .wizard-link')?.click());
+  await sleep(700);
   // ---- Apply keeps the corrections made in the reader: a word corrected and two sentences joined there
   // are still so after a box is moved in the reading order and the page is made again.
   const before = await api('GET', `/api/text/${book.id}/p1`);

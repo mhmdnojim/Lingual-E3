@@ -473,7 +473,7 @@ class App {
    */
   applyFeatures() {
     const f = this.me?.features || {};
-    for (const key of ['add_books', 'my_audio', 'translation', 'breakdown', 'words', 'correction', 'download_pdf', 'offline']) {
+    for (const key of ['add_books', 'my_audio', 'translation', 'breakdown', 'words', 'correction', 'download_pdf', 'offline', 'share_links', 'public_books', 'assistant']) {
       document.body.classList.toggle(`off-${key}`, f[key] === false);
     }
   }

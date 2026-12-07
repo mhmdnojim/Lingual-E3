@@ -193,6 +193,27 @@ try {
   assert.deepEqual([rule.low, rule.inside, rule.first], ['ABCDEF', 3, 3], 'the boxes inside take the places from the smallest number; those outside keep their order');
   assert.equal(rule.ltr, 'ZYX', 'left to right'); assert.equal(rule.rtl, 'XYZ', 'right to left (Arabic and the like)');
 
+  // A new area (read again from the page) is numbered where it is on the page: after the area just before it in
+  // reading order, whatever order the list was in; the others keep their order.
+  const byPosition = await page.evaluate(async () => {
+    const { insertByPosition } = await import('./js/designs.js');
+    const box = (id, x, y, w = 0.3, h = 0.04) => ({ id, x, y, w, h, kind: 'text' });
+    const ids = (l) => l.map((a) => a.id).join('');
+    const out = {};
+    const lines = [box('T', 0.1, 0.05), box('A', 0.1, 0.2), box('B', 0.1, 0.3), box('C', 0.1, 0.5)]; // (a column)
+    insertByPosition(lines, box('N', 0.1, 0.35)); out.between = ids(lines); // under B, above C
+    const first = [box('A', 0.1, 0.2), box('B', 0.1, 0.5)];
+    insertByPosition(first, box('N', 0.1, 0.05)); out.first = ids(first);
+    const last = [box('A', 0.1, 0.2), box('B', 0.1, 0.5)];
+    insertByPosition(last, box('N', 0.1, 0.9)); out.last = ids(last);
+    const cols = [box('L1', 0.05, 0.2, 0.4), box('L2', 0.05, 0.5, 0.4), box('R1', 0.55, 0.2, 0.4, 0.4)]; // (two columns, the right one tall: the left one first)
+    insertByPosition(cols, box('N', 0.05, 0.3, 0.4)); out.column = ids(cols);
+    const jumbled = [box('C', 0.1, 0.5), box('A', 0.1, 0.1), box('B', 0.1, 0.3)]; // (a list not in page order: the others keep theirs)
+    insertByPosition(jumbled, box('N', 0.1, 0.35)); out.jumbled = ids(jumbled);
+    return out;
+  });
+  assert.deepEqual(byPosition, { between: 'TABNC', first: 'NAB', last: 'ABN', column: 'L1NL2R1', jumbled: 'CABN' }, JSON.stringify(byPosition));
+
   // ---- Merge in chosen order: the areas chosen are numbered on the page; Finish merge joins them.
   await ui.tab('merge');
   await ui.action('Merge in chosen order');
@@ -269,6 +290,9 @@ try {
   const status = () => page.$eval('.design-controls > .hint[aria-live="polite"]', (e) => e.textContent);
   await page.waitForFunction(() => /Book rebuilt/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || '') && document.querySelectorAll('.design-area').length > 1, { timeout: 30000 });
   await sleep(800);
+  // (the panel slid to its Build page: back to the page layouts by the steps above)
+  await page.evaluate(() => document.querySelector('.wizard-step[data-step="layout"] .wizard-link')?.click());
+  await sleep(700);
   const madeBefore = (await api('GET', `/api/books/${book.id}`)).updated;
   await ui.tab('merge');
   const before2 = (await ui.areas()).length;

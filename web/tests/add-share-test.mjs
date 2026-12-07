@@ -38,6 +38,7 @@ try {
   await page.select('.add-who select', 'own');
   await page.click('.add-bar .btn.primary'); await sleep(300);
   assert.match(await page.$eval('.form-msg', (e) => e.textContent), /confirm/);
+  await page.$eval('.add-who .share-box input[type=checkbox]', (e) => e.scrollIntoView({ block: 'center' })); // (the page of the panel scrolls)
   await page.click('.add-who .share-box input[type=checkbox]');
   await page.click('.add-bar .btn.primary'); await sleep(600);
   assert.equal(posted.length, 1);

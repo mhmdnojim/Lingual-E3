@@ -490,6 +490,20 @@ export const OPS = {
     return { bi, si };
   },
   /**
+   * The frame of the selected sentence was made bigger or smaller: the sentence is what is in the box now. Its
+   * words outside the box go; the text read again in the box (blocks, as OCR read them there; none: it could not
+   * be read) takes the place of the words there, unless it is the same. One step to undo.
+   */
+  frameArea(model, bi, si, { rect, blocks }) {
+    const inside = blocks.map((block) => block.map((s) => s.filter((w) => inRect(w, rect))).filter((s) => s.length)).filter((b) => b.length);
+    const kept = model[bi][si].filter((w) => !w.box || inRect(w, rect));
+    if (kept.length) model[bi][si] = kept; else removeSentence(model, bi, si);
+    if (!inside.length) return kept.length ? { bi, si } : null;
+    const squash = (words) => sentenceText(words).replace(/\s+/g, '');
+    if (kept.length && squash(kept) === squash(inside.flat(2))) return { bi, si };
+    return OPS.replaceArea(model, bi, si, { rect, blocks: inside, keep: false });
+  },
+  /**
    * Text read again from an area of the page (blocks of sentences, with their boxes). Replacing
    * (keep false): the words inside the area (what was read wrongly) go, and the new sentences take
    * their place in the order of the page. Adding (keep), or nothing there before (what was
@@ -1742,6 +1756,43 @@ export class TextEditor {
     }
   }
 
+  /**
+   * The frame of the selected sentence was resized on the page (to): the sentence is what is in the box now. The
+   * area is read again (OCR) and its text takes the place of the sentence's; its words outside the box are removed.
+   * (The text left outside can be read again with "Re-read text by area".)
+   */
+  async reframe(view, sel, to) {
+    if (!view.doc?.blocks[sel.bi]) return;
+    const snapshot = docJSON(view.doc), k = this.flatIndex(sel);
+    const { lang, reads, first } = this.areaLanguages(view.book);
+    const read = reads.some(([v]) => v === this.areaRead) ? this.areaRead : first;
+    const pad = lineHeight(view.doc) * 0.3; // (a little around it: OCR reads the letters whole; only the words inside the box are used)
+    const outside = (toModel(view.doc)[sel.bi]?.[sel.si] || []).filter((w) => w.box && !inRect(w, to)).length;
+    this.stopPageRead(false);
+    this.ocrPreview = null;
+    const ask = this.areaAsk = {};
+    this.readingNote = '';
+    this.setStatus('reading');
+    this.render();
+    view.showFrame(to, () => {}); // (the new size stays shown while it is read)
+    let blocks = [], failed = '';
+    try {
+      const r = await fetch(`/api/ocr-region/${view.book.slug}/${view.page.path}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ x: to.x - pad, y: to.y - pad, w: to.w + 2 * pad, h: to.h + 2 * pad, language: lang, read }),
+      });
+      const doc = await r.json();
+      if (!r.ok) throw new Error(doc.error || 'The area could not be read.');
+      blocks = toModel(doc);
+    } catch (err) { failed = err.message || 'The area could not be read.'; }
+    if (ask !== this.areaAsk || !this.active) return;
+    this.setStatus('');
+    if (!view.doc || docJSON(view.doc) !== snapshot) { this.render(); return; } // (the page was changed meanwhile)
+    this.run('frameArea', { rect: to, blocks }, sel);
+    toast(failed ? `${failed} The text inside the box is kept.`
+      : `Sentence ${k + 1} is read again in its new box${outside ? `; ${outside} word${outside === 1 ? '' : 's'} outside it ${outside === 1 ? 'was' : 'were'} removed (Undo brings ${outside === 1 ? 'it' : 'them'} back; “Re-read text by area” reads them as a sentence of their own)` : ''}.`);
+  }
+
   /** The selected sentence's frame changed on the page (to): its words read again there. */
   readFrame(view, to) {
     const s = this.sel;
@@ -2142,7 +2193,7 @@ export class TextEditor {
       ? 'Click sentences in the order you want them placed after the reference. Each moves after the previous one; Esc ends the sequence.' : this.boxing ? this.boxing.hint : this.marking
       ? 'Drag a box on the page around the selected sentence. Esc cancels.'
       : 'Click a sentence (here or on the page), then use the buttons above. Double-click a sentence (or press Enter) to change its text; drag it by its number to move it, '
-        + 'or the handles of its frame on the page to change its place. Tick the boxes (or Ctrl+click on the page) to choose several sentences. '
+        + 'or the handles of its frame on the page: the top one moves it, the others change its size (what is in the box is read again; words outside it are removed). Tick the boxes (or Ctrl+click on the page) to choose several sentences. '
         + 'Missing or wrong text: re-read an area, or the whole page. Sentences in the wrong order: “Order by areas”. Changes are saved automatically.')];
     this.reviewWidth(!!(this.pageRead || this.ocrPreview));
     if (this.pageRead || this.ocrPreview) {
@@ -2231,7 +2282,10 @@ export class TextEditor {
       const x = Math.min(...words.map((w) => w[0])), y = Math.min(...words.map((w) => w[1]));
       const from = { x, y, w: Math.max(...words.map((w) => w[0] + w[2])) - x, h: Math.max(...words.map((w) => w[1] + w[3])) - y };
       const sel = this.sel;
-      view.showFrame(from, (to) => { this.run('fit', { from, to }, sel); this.readFrame(view, to); });
+      view.showFrame(from, (to) => {
+        if (Math.abs(to.w - from.w) <= 0.5 && Math.abs(to.h - from.h) <= 0.5) this.run('fit', { from, to }, sel); // (only moved: its words move with it)
+        else this.reframe(view, sel, to); // (resized: the sentence is what is in the box)
+      });
     }
     this.showFound();
   }

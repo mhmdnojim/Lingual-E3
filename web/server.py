@@ -41,6 +41,8 @@ Accounts (accounts.py) and the library (library.py: books made from a text, a PD
                                             (owner) | password | give-days | revoke-plan | delete |
                                             feature {feature, value} | give-ai {kind, amount, expiresAt} |
                                             take-ai {amount}, ...}
+    GET    /api/admin/permissions          admins: every permission, how it is for everyone, and each account's own settings
+    POST   /api/admin/permissions          admins: {users: [ids] | 'everyone', changes: {feature: true | false | null, …}}
     GET    /api/admin/features             admins: the features as they are for everyone
     POST   /api/admin/features             admins: {users: [ids] | 'everyone', feature, value: true | false | null}
     GET    /api/plans                      the plans offered, and one's own "I paid" requests (plans.py)
@@ -192,6 +194,7 @@ API_ADMIN_SUBSCRIPTION_CODE = re.compile(r'^/api/admin/subscription-codes(?:/(\d
 API_ADMIN_SUBSCRIPTION = re.compile(r'^/api/admin/subscriptions/(\d{1,9})$')
 API_ADMIN_USER = re.compile(r'^/api/admin/users(?:/(\d{1,9}))?$')
 API_ADMIN_FEATURES = '/api/admin/features'
+API_ADMIN_PERMISSIONS = '/api/admin/permissions'
 API_ADMIN_SERVICES = re.compile(r'^/api/admin/services(?:/(\w{1,40})/test)?$')
 # Plans, the free trial and payments told by hand (plans.py): for the users, and for the admins.
 API_PLANS = re.compile(r'^/api/(?:plans(?:/(\d{1,9})/paid)?|plan-files/([\w.-]{1,80})|payment-requests/(\d{1,9})/proof)$')
@@ -635,7 +638,7 @@ class Handler(SimpleHTTPRequestHandler):
             return None
         try:
             if book:
-                if not self.feature('add_books'):
+                if not self.feature('share_links'):
                     return None
                 link = library.share_link(u, book, True if not isinstance(body, dict) else bool(body.get('once', True)))
                 return self.send_json(link)
@@ -1122,6 +1125,29 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({'error': str(e)}, 400)
         return self.denied()
 
+    def admin_permissions(self, method):
+        """The Permissions tab: the matrix of features and accounts; several features changed at once for chosen accounts."""
+        u = self.user()
+        if not (u and u['admin']):
+            return self.need_account() if not u else self.denied('Only an admin can change permissions.')
+        try:
+            if method == 'POST':
+                body = self.read_body()
+                if body is None:
+                    return None
+                body = body if isinstance(body, dict) else {}
+                users = body.get('users')
+                if users != 'everyone':
+                    users = [int(i) for i in users] if isinstance(users, list) else []
+                    if any((accounts.user(i) or {'admin': 1})['admin'] for i in users):
+                        return self.denied('Choose users only (not admins).')
+                access.set_features(users, body.get('changes'))
+            return self.send_json(access.matrix())
+        except access.AccessError as e:
+            return self.send_json({'error': str(e)}, e.status)
+        except (TypeError, ValueError):
+            return self.send_json({'error': 'bad request'}, 400)
+
     def admin_features(self, method):
         """The features as they are for everyone; switched for everyone or for chosen accounts
         (users only: an admin's account is changed by the owner, on its own page)."""
@@ -1178,6 +1204,8 @@ class Handler(SimpleHTTPRequestHandler):
                 body = self.read_body()
                 if body is None:
                     return None
+                if isinstance(body, dict) and body.get('shareWhenReady') and not self.feature('public_books'):
+                    return None
                 return self.send_json(library.summary(library.create(u, body if isinstance(body, dict) else {}), u))
             if path == '/api/admin/book-gifts' and method == 'POST':  # copy books to accounts, or make them public
                 if not (u and u['admin']):
@@ -1231,6 +1259,8 @@ class Handler(SimpleHTTPRequestHandler):
             if part is None and method == 'PUT':
                 body = self.read_body()
                 if body is None:
+                    return None
+                if isinstance(body, dict) and body.get('visibility') == 'public' and b['visibility'] != 'public' and not self.feature('public_books'):
                     return None
                 return self.send_json(library.summary(library.update(b, body if isinstance(body, dict) else {}), u))
             if part is None and method == 'DELETE':
@@ -1506,6 +1536,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.admin_users_api('GET', m.group(1))
         if path == API_ADMIN_FEATURES:
             return self.admin_features('GET')
+        if path == API_ADMIN_PERMISSIONS:
+            return self.admin_permissions('GET')
         if API_PLANS.match(path) or API_ADMIN_PLANS.match(path):
             return self.plans_api('GET', path)
         if API_ADMIN_SERVICES.match(path):
@@ -1767,6 +1799,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.admin_users_api('POST', m.group(1))
         if path == API_ADMIN_FEATURES:
             return self.admin_features('POST')
+        if path == API_ADMIN_PERMISSIONS:
+            return self.admin_permissions('POST')
         if API_PLANS.match(path) or API_ADMIN_PLANS.match(path):
             return self.plans_api('POST', path)
         if API_ADMIN_SERVICES.match(path):
@@ -1980,6 +2014,8 @@ class Handler(SimpleHTTPRequestHandler):
         user = self.user()
         if not user:
             return self.need_account()
+        if not self.feature('assistant'):
+            return None
         if accounts.limited('assistant', str(user['id']), 20, 900):
             return self.send_json({'error': 'Too many conversation starts. Wait a few minutes and try again.'}, 429)
         # A separate key can be supplied for ConvAI (LB_ASSISTANT_KEY); the

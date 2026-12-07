@@ -46,6 +46,18 @@ export function readingOrder(areas, rtl = false) { // (rtl: a language written f
 }
 
 /**
+ * A new area put in a list of areas (areas, changed in place) where it is on the page: right after the area that
+ * comes just before it in reading order (none: first); the order the others are in stays as it is. Returns its index.
+ */
+export function insertByPosition(areas, area, rtl = false) {
+  const sorted = readingOrder([...areas, area], rtl);
+  const before = sorted.slice(0, sorted.indexOf(area)).reverse().find((a) => areas.includes(a));
+  const index = before ? areas.indexOf(before) + 1 : 0;
+  areas.splice(index, 0, area);
+  return index;
+}
+
+/**
  * "Draw an area in reading order": the boxes whose middle is inside rect are put in reading order (top to
  * bottom, left to right; right to left when rtl) and take the places in the list that those boxes had,
  * starting at the smallest of them; the other boxes keep their order around them.
@@ -514,10 +526,8 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
         d.areas.splice(index, 0, { x: item.bounds.x, y: item.bounds.y, w: item.bounds.w, h: item.bounds.h, kind: 'text', text });
         lastIndex = index;
       } else {
-        const below = d.areas.findIndex((a) => a.y > item.bounds.y + item.bounds.h / 2); // (new areas go where they are on the page)
-        const index = below < 0 ? d.areas.length : below;
-        d.areas.splice(index, 0, { x: item.bounds.x, y: item.bounds.y, w: item.bounds.w, h: item.bounds.h, kind: 'text', text });
-        lastIndex = index;
+        // (a new area is numbered where it is on the page: after the area just before it in reading order)
+        lastIndex = insertByPosition(d.areas, { x: item.bounds.x, y: item.bounds.y, w: item.bounds.w, h: item.bounds.h, kind: 'text', text }, rtlBook);
       }
       changed += 1;
     }
