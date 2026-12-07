@@ -169,8 +169,12 @@ def _best_args(language):
 
 
 def _tesseract(png, language='eng'):
-    r = subprocess.run(['tesseract', png, 'stdout', '-l', language, *_best_args(language), '--psm', '3', 'tsv'],
+    best = _best_args(language)
+    r = subprocess.run(['tesseract', png, 'stdout', '-l', language, *best, '--psm', '3', 'tsv'],
                        capture_output=True, timeout=300)
+    if best and (r.returncode or b'level\t' not in r.stdout):
+        # (a model the accurate folder lacks, e.g. chi_sim_vert for vertical text: the standard models read it)
+        r = subprocess.run(['tesseract', png, 'stdout', '-l', language, '--psm', '3', 'tsv'], capture_output=True, timeout=300)
     if r.returncode:
         message = r.stderr.decode('utf-8', 'replace')[-300:] or 'Tesseract failed.'
         if 'Failed loading language' in message or 'Error opening data file' in message:

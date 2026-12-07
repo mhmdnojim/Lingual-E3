@@ -34,6 +34,19 @@ class OcrHeaderTest(unittest.TestCase):
             with self.assertRaisesRegex(ocr.OcrError, 'Segmentation fault'):
                 ocr._tesseract('x.png', 'chi_sim')
 
+    def test_accurate_models_missing_one_falls_back_to_the_standard_ones(self):
+        calls = []
+        def fake(cmd, **kw):
+            calls.append(cmd)
+            if '--tessdata-dir' in cmd:  # (Failed loading language 'chi_sim_vert': no table)
+                return subprocess.CompletedProcess(cmd, 0, b"Failed loading language 'chi_sim_vert'\n", b'')
+            return subprocess.CompletedProcess(cmd, 0, TABLE.encode(), b'')
+        best = ['--tessdata-dir', 'x', '--oem', '1']
+        with mock.patch.object(ocr, '_best_args', return_value=best), mock.patch.object(ocr.subprocess, 'run', side_effect=fake):
+            page = ocr._tesseract('x.png', 'chi_sim')
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(page['lines'][0]['words'][0]['t'], '你好')
+
 
 if __name__ == '__main__':
     unittest.main()

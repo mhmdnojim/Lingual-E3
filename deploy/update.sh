@@ -38,7 +38,7 @@ fi
 # (more accurate Tesseract models for Chinese and English pages: once, ~60 MB; the app uses them when they are there)
 if command -v tesseract >/dev/null; then
   best=/opt/lingua-books/web/vendor/tessdata_best
-  for code in chi_sim chi_tra eng; do
+  for code in chi_sim chi_tra eng chi_sim_vert chi_tra_vert; do
     if [ ! -s "$best/$code.traineddata" ]; then
       sudo -u lingua mkdir -p "$best"
       sudo -u lingua curl -fsSL -o "$best/$code.traineddata.part" "https://github.com/tesseract-ocr/tessdata_best/raw/main/$code.traineddata"         && sudo -u lingua mv "$best/$code.traineddata.part" "$best/$code.traineddata"         || { sudo -u lingua rm -f "$best/$code.traineddata.part"; echo "Could not download the accurate OCR model $code (the standard one is used)."; }
