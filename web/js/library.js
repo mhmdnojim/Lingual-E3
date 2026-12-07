@@ -107,6 +107,20 @@ function step(title, node) {
   $('#md-body').replaceChildren(node);
 }
 
+// The steps of a new book, shown above every window of it (stepper): the earlier ones can be opened again.
+const STEPS = [['file', 'Add the file'], ['layout', 'Check the pages'], ['build', 'Build the book'],
+  ['media', 'Audio & video'], ['voice', 'Voice & sharing'], ['done', 'Finish']];
+/** current: the number of the step now (0 …); go: {step key: what opening that earlier step does}. */
+function stepper(current, go = {}, also = []) {
+  return el('ol', { class: 'wizard-steps', 'aria-label': 'The steps of making a book' }, ...STEPS.map(([key, label], i) => {
+    const state = i < current || (also.includes(key) && i !== current) ? 'done' : i === current ? 'now' : 'next';
+    const inside = [el('span', { class: 'wizard-n' }, state === 'done' ? '✓' : String(i + 1)), el('span', { class: 'wizard-t' }, label)];
+    const open = go[key];
+    return el('li', { class: `wizard-step ${state}`, ...(state === 'now' ? { 'aria-current': 'step' } : {}) },
+      open && state !== 'now' ? el('button', { type: 'button', class: 'wizard-link', title: `Go to: ${label}`, onclick: open }, ...inside) : el('span', { class: 'wizard-label' }, ...inside));
+  }));
+}
+
 const when = (t) => new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
 // ---------------------------------------------------------------- Branches: folders in folders (admins make them)
@@ -1179,6 +1193,7 @@ export class Library {
     // The tabs and the two buttons stay at the top while the rest scrolls; then the file, the
     // languages of its pages, and its title and author (filled in from the file's name).
     const form = el('form', { class: 'lib-form add-form' },
+      stepper(0),
       el('div', { class: 'add-bar' },
         el('div', { class: 'add-bar-row' }, seg,
           el('div', { class: 'form-buttons' }, el('button', { class: 'btn', type: 'button', onclick: closeDialog }, 'Cancel'), go)),
@@ -1227,7 +1242,7 @@ export class Library {
     const book = await api('POST', '/api/books', { kind: d.kind === 'word' ? 'pdf' : d.kind, title: d.title, author: d.author, ...d.place, ...d.share, importOptions: d.options });
     const bar = el('div', { class: 'rec-progress' }, el('div'));
     const stage = el('p', { class: 'hint' }, 'Sending…');
-    form.replaceChildren(el('h3', { class: 'lib-progress-title' }, d.title), bar, stage);
+    form.replaceChildren(stepper(0), el('h3', { class: 'lib-progress-title' }, d.title), bar, stage);
     const show = (frac, text) => { bar.firstChild.style.width = `${Math.round(frac * 100)}%`; stage.textContent = text; };
     const src = (part) => `/api/books/${book.id}/source/${part}`;
     try {
@@ -1262,7 +1277,7 @@ export class Library {
     const bar = el('div', { class: 'rec-progress' }, el('div'));
     const stage = el('p', { class: 'hint' }, openLayouts
       ? 'Preparing page layouts. The editor reads each page as you review it…' : 'Making a sample of the pages…');
-    const view = el('div', { class: 'lib-form' }, el('h3', { class: 'lib-progress-title' }, book.title), bar, stage);
+    const view = el('div', { class: 'lib-form' }, openLayouts ? stepper(1) : null, el('h3', { class: 'lib-progress-title' }, book.title), bar, stage);
     step(openLayouts ? `Preparing page layouts: ${book.title}` : `Sample: ${book.title}`, view);
     let s;
     try {
@@ -1347,7 +1362,7 @@ export class Library {
    *  closed the reader goes to the page the window was on. */
   async editLayouts(book, options = book.importOptions || {}, n, { returnToReader = false, readerPage = null } = {}) {
     const bar = el('div', { class: 'rec-progress offline-progress busy' }, el('div'));
-    const loading = el('div', { class: 'lib-form' }, el('h3', { class: 'lib-progress-title' }, book.title), bar,
+    const loading = el('div', { class: 'lib-form' }, stepper(1), el('h3', { class: 'lib-progress-title' }, book.title), bar,
       el('p', { class: 'hint' }, 'Preparing the page images and paragraph editor…'));
     step(`Preparing page layouts: ${book.title}`, loading);
     let info;
@@ -1373,7 +1388,19 @@ export class Library {
       }, { once: true });
     }
     let layoutNode = null, sentencesChanged = false;
+    // The steps of the book above the editor; a new book (not made yet) goes on to its audio and video once it is made.
+    const wizardFlow = book.status !== 'ready' && !returnToReader;
+    const stepsBox = el('div', { class: 'wizard-box' });
+    const drawSteps = () => stepsBox.replaceChildren(stepper(1, this.wizardGo(book, options, book.status === 'ready'), book.status === 'ready' ? ['build'] : []));
+    drawSteps();
     layoutNode = designEditor({
+      steps: stepsBox,
+      finishLabel: () => (wizardFlow && book.status === 'ready' ? 'Next: audio & video' : 'Finished: go to the app'),
+      onFinished: () => { if (wizardFlow && book.status === 'ready') this.wizardMedia(book, options); else { closeDialog(); if (!returnToReader) this.setScope('mine'); } },
+      onApplyPage: async (pageN, designs, pageAreas, report) => {
+        await api('PUT', `/api/books/${book.id}/designs`, { designs, pageAreas });
+        if (book.status === 'ready') await this.makePages(book, [pageN], report, { quiet: true });
+      },
       info, first: n, pageKey: book.id, aiInfo, dictationLanguage: DICTATION[options?.language] || 'en-US', rtlBook: ['ar', 'fa', 'ur', 'he'].includes(options?.language),
       picture: (k) => book.status === 'ready' ? `/lib/${book.id}/pages/${k}.webp?v=${book.updated}` : `/lib/${book.id}/designs/${k}.webp?v=${info.token}`,
       fallbackPicture: (k) => book.status === 'ready' ? `/lib/${book.id}/designs/${k}.webp?v=${info.token}` : `/lib/${book.id}/pages/${k}.webp`,
@@ -1418,6 +1445,7 @@ export class Library {
         await api('PUT', `/api/books/${book.id}/designs`, { designs, pageAreas });
         if (pages && book.status === 'ready') await this.makePages(book, pages, reportProgress);
         else await this.makeAll(book, options, n, { stayInLayouts: true, reportProgress });
+        drawSteps();
         return true;
       },
     });
@@ -1429,7 +1457,7 @@ export class Library {
   }
 
   /** Make again only these pages of a finished book (the layout window stays open). */
-  async makePages(book, pages, reportProgress) {
+  async makePages(book, pages, reportProgress, { quiet = false } = {}) {
     reportProgress?.(`Making page ${pages.join(', ')} again…`);
     await api('POST', `/api/books/${book.id}/make`, { pages });
     for (;;) {
@@ -1442,14 +1470,14 @@ export class Library {
     }
     this.app.forgetBook(book.id);
     reportProgress?.(`Page ${pages.join(', ')} made again. Your page layout is still open.`);
-    toast(pages.length === 1 ? `Page ${pages[0]} is updated.` : `${pages.length} pages are updated.`);
+    if (!quiet) toast(pages.length === 1 ? `Page ${pages[0]} is updated.` : `${pages.length} pages are updated.`);
   }
 
   /** Make all the pages of the book (with these options: those of its last sample), then open it. */
   async makeAll(book, options, pageN = '1', { stayInLayouts = false, reportProgress = null } = {}) {
     const bar = stayInLayouts ? null : el('div', { class: 'rec-progress' }, el('div'));
     const stage = el('p', { class: 'hint' }, 'Starting…');
-    const view = stayInLayouts ? null : el('div', { class: 'lib-form' }, el('h3', { class: 'lib-progress-title' }, book.title), bar, stage);
+    const view = stayInLayouts ? null : el('div', { class: 'lib-form' }, stepper(2), el('h3', { class: 'lib-progress-title' }, book.title), bar, stage);
     if (!stayInLayouts) step(`Making the pages: ${book.title}`, view);
     const show = (frac, text) => {
       if (stayInLayouts) reportProgress?.(`${text}${frac < 1 ? ` (${Math.round(frac * 100)}%)` : ''}`);
@@ -1485,6 +1513,67 @@ export class Library {
     store.set('libScope', 'mine');
     this.app.forgetBook(book.id);
     this.app.go(book.id, pageN || '1');
+  }
+
+  // ---------------------------------------------------------------- The last steps of a new book
+
+  /** What each earlier step of the book does when its name is clicked (the later ones only when the book is made). */
+  wizardGo(book, options, made = book.status === 'ready') {
+    return { layout: () => this.editLayouts(book, options),
+      ...(made ? { media: () => this.wizardMedia(book, options), voice: () => this.wizardVoice(book, options), done: () => this.wizardDone(book, options) } : {}) };
+  }
+
+  /** One of the last steps: its steps above, a title, what it is for, what it has, and Back / Next. */
+  wizardPage(book, options, index, title, text, content, { back, next, nextLabel }) {
+    const panel = el('div', { class: 'lib-form wizard-page' }, stepper(index, this.wizardGo(book, options, true), ['build']),
+      el('h3', { class: 'lib-progress-title' }, title), el('p', { class: 'hint' }, text), ...content,
+      el('div', { class: 'form-buttons' },
+        el('button', { class: 'btn', type: 'button', onclick: back }, 'Back'), el('span', { class: 'push' }),
+        next ? el('button', { class: 'btn primary', type: 'button', onclick: next }, nextLabel) : null));
+    step(`${title}: ${book.title}`, panel);
+  }
+
+  /** Step 4: the audio and video of the book (the recordings that go with its pages). */
+  wizardMedia(book, options) {
+    this.wizardPage(book, options, 3, 'Audio and video',
+      'Optional. Add the recordings that go with the book (a folder or files of MP3, MP4 …). They are matched to its pages and shown as buttons on them. You can skip this and add them later in the book’s Settings.',
+      [this.mediaBox(book)],
+      { back: () => this.editLayouts(book, options), next: () => this.wizardVoice(book, options), nextLabel: 'Next: voice and sharing' });
+  }
+
+  /** Step 5: the voice of the book (its audio for every reader) and who may see it. */
+  wizardVoice(book, options) {
+    const open = async (tab) => {
+      closeDialog();
+      this.scope = 'mine'; store.set('libScope', 'mine');
+      this.app.forgetBook(book.id);
+      await this.app.go(book.id, '1');
+      await this.app.pageReady;
+      if (tab) this.app.openSettings?.(tab);
+    };
+    this.wizardPage(book, options, 4, 'Voice and sharing',
+      'Optional. The book is read aloud by the voice of each reader’s device. To give every reader the same natural voice — also on a phone that has none — make the book’s audio: it is kept with the book.',
+      [el('div', { class: 'wizard-actions' },
+        el('button', { class: 'btn', type: 'button', onclick: () => open('voice') }, 'Make the book’s audio (opens the book at Settings → Voice)'),
+        el('button', { class: 'btn', type: 'button', onclick: () => this.settings(book) }, 'Settings and sharing (public or private, licence)'))],
+      { back: () => this.wizardMedia(book, options), next: () => this.wizardDone(book, options), nextLabel: 'Next: finish' });
+  }
+
+  /** Step 6: the book is ready; open it, or go back to change its layouts again. */
+  wizardDone(book, options) {
+    const open = async () => {
+      closeDialog();
+      this.scope = 'mine'; store.set('libScope', 'mine');
+      this.app.forgetBook(book.id);
+      this.app.go(book.id, '1');
+    };
+    this.wizardPage(book, options, 5, 'Your book is ready',
+      'You can open it now. If you change your mind later, open its page layouts again: only the pages you change are made again.',
+      [el('div', { class: 'wizard-actions' },
+        el('button', { class: 'btn primary', type: 'button', onclick: open }, 'Open the book'),
+        el('button', { class: 'btn', type: 'button', onclick: () => this.editLayouts(book, options) }, 'Change the page layouts again'),
+        el('button', { class: 'btn', type: 'button', onclick: () => this.wizardMedia(book, options) }, 'Add audio and video'))],
+      { back: () => this.wizardVoice(book, options) });
   }
 
   /** An unfinished book (PDF, photos): check its sample (or the one being made), or make one. */

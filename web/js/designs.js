@@ -160,7 +160,11 @@ export function framed(src, areas, label = '') {
  */
 export function designEditor({ info, picture, fallbackPicture = null, pageKey = null, first, onSave, onCancel, onPage,
   aiInfo = null, built = () => false, mediaPanel = null, onNewAudio = null, onAnalyze, onReadArea = null, onReplacePicture = null, onLoadButtons = null, onChangeButton = null, onBeforeSave = null,
-  dictationLanguage = 'en-US', rtlBook = false, onSentences = null }) {
+  dictationLanguage = 'en-US', rtlBook = false, onSentences = null,
+  // steps: the guide of the steps of a book (a node, shown above the editor); finishLabel(): the text of the last
+  // button; onFinished: what that button does (default: onCancel); onApplyPage(n, designs, pageAreas, report): a page
+  // opened that had no saved boxes is read, then saved (and, in a finished book, made again) by itself.
+  steps = null, finishLabel = null, onFinished = null, onApplyPage = null }) {
   const designs = structuredClone(info.designs);
   const other = [...info.other];
   const numbers = [...new Set(info.pages || [...designs.flatMap((d) => d.pages), ...other])].sort((a, b) => a - b);
@@ -298,7 +302,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     if (applying) return;
     if (dirty.size && !window.confirm(`${dirty.size} page${dirty.size === 1 ? ' has' : 's have'} changes that are not applied yet. Go to the app without applying them?`)) return;
     stopDictation(); stopSpeech(); stopPreview();
-    onCancel?.();
+    (onFinished || onCancel)?.();
   });
   const applyButtons = el('div', { class: 'layout-apply-buttons' }, save, finish);
   const applyRow = el('div', { class: 'layout-tool-apply' }, applyButtons, applyBar, applyInfo);
@@ -1340,7 +1344,8 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
         : activeToolTab === 'text' ? [sentencePanel()].filter(Boolean) : []));
     applyRow.hidden = activeToolTab === 'audio' && !dirty.size && !applying; // (audio is saved at once: no Apply here)
   }
-  node = el('div', { class: 'design-editor', tabindex: '-1' },
+  node = el('div', { class: `design-editor${steps ? ' has-steps' : ''}`, tabindex: '-1' },
+    steps,
     navigator,
     el('div', { class: 'design-workspace' },
       el('section', { class: 'design-page-pane' },
@@ -1402,10 +1407,34 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       ? 'Showing this page’s saved boxes. Use Read → Read this page again only if you want to refresh its text and boundaries.' : '';
     page.load(loaded.get(n)?.picture || picture(n), fallbackPicture?.(n));
     renderAll();
-    if (onPage && !loaded.has(n) && !loading.has(n)) readPage(n);
+    if (onPage && !loaded.has(n) && !loading.has(n)) readPage(n, false, !hasSavedBoxes(n) && !records.get(n)?.custom);
   }
 
-  async function readPage(n, replace = false) {
+  // A page opened that had no saved boxes: once read, its boxes are saved as its own (and the page made again in a
+  // finished book). One at a time; not while the whole book is being made.
+  let applyChain = Promise.resolve();
+  function autoApplyPage(n) {
+    applyChain = applyChain.then(async () => {
+      const r = records.get(n);
+      if (!onApplyPage || applying || !node.isConnected || !r || r.custom || !r.areas?.length) return;
+      r.custom = true; r.edited = true;
+      const say = (text) => { if (at === n && node.isConnected && !applying) status.textContent = text; };
+      try {
+        say(`Page ${n} read. Saving it…`);
+        const pageAreas = Object.fromEntries([...records].filter(([, x]) => x.custom).map(([k, x]) => [String(k), x.areas]));
+        await onApplyPage(n, designs.map((d) => ({ pages: d.pages, example: d.example, areas: d.areas })), pageAreas, say);
+        info.pageAreas = { ...(info.pageAreas || {}), [String(n)]: structuredClone(r.areas) };
+        dirty.delete(n);
+        say(`Page ${n} is read and saved${built() ? ' in the book' : ''}.`);
+        if (node.isConnected) renderApply();
+      } catch (err) {
+        r.custom = false; r.edited = false;
+        say(`Page ${n} is read, but could not be saved yet: ${err.message}`);
+      }
+    });
+  }
+
+  async function readPage(n, replace = false, apply = false) {
     if (loading.has(n)) return;
     loading.add(n);
     renderNavigation();
@@ -1428,6 +1457,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
         const source = ({ saved: 'the book’s saved text (no new OCR)', pdf: 'PDF text', hidden: 'OCR text embedded in the PDF', scan: 'OCR', broken: 'OCR (the PDF text was unusable)', ocr: 'OCR', photo: 'OCR' })[data.how] || 'text extraction';
         status.textContent = `Page ${n} read using ${source}: ${data.words?.length || 0} words found. Check the text and paragraph boundaries below.`;
       }
+      if (apply && !replace && data.areas?.length) autoApplyPage(n);
       return data;
     } catch (err) {
       if (at === n) status.textContent = `${err.message} You can still draw and edit outlines, or retry finding paragraphs.`;
@@ -1627,6 +1657,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
         : `Apply changes to page ${make[0]}`);
     save.title = built() ? 'Save the layout and make again only the pages with changes; the other pages of the book stay as they are'
       : 'Save every draft change of this layout and build the book with it';
+    if (finishLabel) { finish.innerHTML = icon('check'); finish.append(finishLabel()); }
     save.classList.toggle('attention', pages.length > 0 && !applying);
     if (applying) return;
     applyBar.hidden = true;

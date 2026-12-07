@@ -2095,3 +2095,21 @@ body.resizing-panel { user-select: none; cursor: col-resize; }
 .bc-where { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; font-family: inherit; }
 .bc-where:hover span { color: var(--text); text-decoration: underline; }
 .bc-move { margin: 4px 0 0; font-size: 12.5px; }
+
+/* The steps of making a book (js/library.js stepper), above every window of it */
+.wizard-steps { display: flex; flex-wrap: wrap; gap: 4px 6px; list-style: none; margin: 0 0 10px; padding: 0; font-size: 13px; }
+.wizard-step { display: flex; align-items: center; }
+.wizard-step + .wizard-step::before { content: '›'; margin-right: 6px; color: var(--muted, #888); }
+.wizard-label, .wizard-link { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 999px; border: 0; background: none; color: inherit; font: inherit; }
+.wizard-link { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.wizard-link:hover { background: color-mix(in srgb, var(--accent, #e84a5f) 14%, transparent); }
+.wizard-n { display: inline-grid; place-items: center; min-width: 20px; height: 20px; border-radius: 50%; background: var(--line, #3a3f4b); font-size: 11px; font-weight: 700; }
+.wizard-step.now .wizard-label { background: color-mix(in srgb, var(--accent, #e84a5f) 22%, transparent); font-weight: 700; }
+.wizard-step.now .wizard-n { background: var(--accent, #e84a5f); color: #fff; }
+.wizard-step.done .wizard-n { background: #2e9e5b; color: #fff; }
+.wizard-step.next { opacity: .65; }
+.wizard-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.wizard-page .form-buttons { margin-top: 14px; }
+.design-editor.has-steps { grid-template-rows: auto auto minmax(0, 1fr); }
+.design-editor > .wizard-box { padding: 6px 12px 0; }
+.design-editor > .wizard-box .wizard-steps { margin-bottom: 4px; }
