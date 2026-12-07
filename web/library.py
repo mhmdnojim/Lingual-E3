@@ -436,6 +436,70 @@ def give(actor, book_ids, user_ids, public=False):
     return out
 
 
+# ---------------------------------------------------------------- Links that give a copy of a book
+
+LINK_DAYS = 14     # a link works this long
+MOST_LINKS = 30    # links not used yet, of one account that is not an admin
+_share_lock = threading.Lock()
+
+
+def share_link(user, bid, once=True):
+    """A link to a ready book of this account (an admin: any book): whoever opens it while logged in gets a
+    private copy. An account that is not an admin makes links that work one time only. {'token', 'once', 'expires'}."""
+    b = get(bid)
+    if not can_edit(b, user):
+        raise LibraryError('Only the owner of a book can share it.')
+    if b['status'] != 'ready':
+        raise LibraryError(f"“{b['title']}” is not ready yet.")
+    once = True if not user['admin'] else bool(once)
+    now = int(time.time())
+    if not user['admin']:
+        open_links = db.one('SELECT COUNT(*) AS n FROM book_links WHERE creator = ? AND expires > ? AND uses = 0', (user['id'], now))['n']
+        if open_links >= MOST_LINKS:
+            raise LibraryError('You have many links that nobody has used yet. Wait until they end, then make a new one.')
+    token = secrets.token_hex(16)
+    expires = now + LINK_DAYS * 86400
+    db.run('INSERT INTO book_links (token, book, creator, created, expires, once, uses) VALUES (?, ?, ?, ?, ?, ?, 0)',
+           (token, b['id'], user['id'], now, expires, int(once)))
+    return {'token': token, 'once': once, 'expires': expires}
+
+
+def _link(token):
+    row = db.one('SELECT * FROM book_links WHERE token = ?', (str(token),)) if re.fullmatch(r'[0-9a-f]{32}', str(token)) else None
+    if not row or row['expires'] <= int(time.time()) or (row['once'] and row['uses']):
+        return None, None
+    b = get(row['book'])
+    return (row, b) if b and b['status'] == 'ready' else (None, None)
+
+
+def share_info(token):
+    """What a link gives (before the reader accepts it), or None when it does not work (any more)."""
+    row, b = _link(token)
+    if not row:
+        return None
+    owner = db.one('SELECT name FROM users WHERE id = ?', (row['creator'],))
+    return {'title': b['title'], 'author': b['author'], 'pages': b['pages'], 'by': owner['name'] if owner else '',
+            'once': bool(row['once']), 'expires': row['expires']}
+
+
+def accept_share(user, token):
+    """The account opens a link: it gets a private copy of the book (a one-time link is used up). Returns the copy."""
+    with _share_lock:
+        row, b = _link(token)
+        if not row:
+            raise LibraryError('This link does not work any more. Ask for a new one.')
+        if b['owner'] == user['id']:
+            raise LibraryError('This is your own book already.')
+        if not user['admin']:
+            if db.one('SELECT COUNT(*) AS n FROM books WHERE owner = ?', (user['id'],))['n'] >= LIMITS['books_per_user']:
+                raise LibraryError('Your library is full. Delete a book first.')
+            if _used_bytes(user['id']) + (b['bytes'] or 0) > LIMITS['user_mb'] * 2 ** 20:
+                raise LibraryError(f"Your library would be over {LIMITS['user_mb']} MB. Delete a book first.")
+        copy = copy_book(b, user['id'])
+        db.run('UPDATE book_links SET uses = uses + 1 WHERE token = ?', (row['token'],))
+        return copy
+
+
 def _used_bytes(owner):
     return db.one('SELECT COALESCE(SUM(bytes), 0) AS n FROM books WHERE owner = ?', (owner,))['n']
 

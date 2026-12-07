@@ -177,6 +177,7 @@ API_OCR_REGION = re.compile(rf'^/api/ocr-region/({ids.BOOK})/({ids.PAGE})$')
 API_AI_READ = re.compile(rf'^/api/ai-read/({ids.BOOK})/({ids.PAGE})$')  # an area of a page read by the AI (shown to be checked)
 API_SEARCH = re.compile(rf'^/api/search/({ids.BOOK})$')
 API_REC = re.compile(r'^/api/recordings/(r\d{8}-\d{6}-[0-9a-f]{4})$')
+API_SHARE = re.compile(r'^/api/(?:books/(L[0-9a-f]{10})/share-link|share/([0-9a-f]{32})(/accept)?)$')
 API_BOOK_VOICE = re.compile(rf'^/api/book-voice/({ids.BOOK})(?:/(r\d{{8}}-\d{{6}}-[0-9a-f]{{4}})(\.mp3)?)?$')
 API_WORD = re.compile(r'^/api/words/(w[0-9a-f]{12})$')
 API_WORD_CATEGORY = re.compile(r'^/api/words/categories(?:/(def|common|c[0-9a-f]{8}))?$')
@@ -623,6 +624,30 @@ class Handler(SimpleHTTPRequestHandler):
         u = self.user()
         return os.path.join(db.DATA, 'users', str(u['id']), 'recordings') if u else None
 
+    def share_api(self, book, token, accept):
+        """POST /api/books/<id>/share-link {once}: a link to the book (its owner). POST /api/share/<token>/accept:
+        the logged-in account gets a private copy of it."""
+        u = self.user()
+        if not u:
+            return self.need_account()
+        body = self.read_body()
+        if body is None:
+            return None
+        try:
+            if book:
+                if not self.feature('add_books'):
+                    return None
+                link = library.share_link(u, book, True if not isinstance(body, dict) else bool(body.get('once', True)))
+                return self.send_json(link)
+            if not accept:
+                return self.denied()
+            if not self.feature('add_books'):
+                return None
+            copy = library.accept_share(u, token)
+            return self.send_json({'book': library.summary(copy, u)})
+        except library.LibraryError as e:
+            return self.send_json({'error': str(e)}, 400)
+
     @staticmethod
     def book_voice_dir(book):
         """The folder of a book's own audio (made by its owner, heard by all its readers)."""
@@ -746,6 +771,7 @@ class Handler(SimpleHTTPRequestHandler):
                             '/api/google-link', '/api/admin/subscriptions',
                             '/api/tr-languages')  # (only the names of the languages)
                 or API_PLANS.match(path)  # (the plans are seen, and paid for, without one)
+                or (API_SHARE.match(path) and API_SHARE.match(path).group(2) and not API_SHARE.match(path).group(3))  # (what a book link gives: seen before logging in)
                 or path.startswith('/api/admin/subscription-codes')
                 or API_ADMIN_SUBSCRIPTION.match(path)):
             return True
@@ -1411,6 +1437,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self.migration_api('GET', path)
         if path == '/api/version':
             return self.send_json({'api': API_VERSION})
+        m = API_SHARE.match(path)
+        if m and m.group(2) and not m.group(3):  # what a link gives: seen before logging in
+            info = library.share_info(m.group(2))
+            return self.send_json(info) if info else self.send_json({'error': 'This link does not work any more. Ask for a new one.'}, 404)
         m = API_BOOK_VOICE.match(path)
         if m:
             return self.book_voice('GET', *m.groups())
@@ -1759,6 +1789,9 @@ class Handler(SimpleHTTPRequestHandler):
             if MODE == 'public' and isinstance(body, dict) and body.get('what') == 'read':
                 stats.count(self.user(), 'reads')
             return self.send_json({'ok': True})
+        m = API_SHARE.match(path)
+        if m:
+            return self.share_api(*m.groups())
         if path.startswith(('/api/books', '/api/admin/')):
             return self.change_library('POST', path)
         if API_BRANCH.match(path):

@@ -172,6 +172,15 @@ CREATE TABLE IF NOT EXISTS user_features (  -- a feature switched on or off by a
   allowed INTEGER NOT NULL,
   PRIMARY KEY (user_id, feature)
 );
+CREATE TABLE IF NOT EXISTS book_links (     -- a link that gives its reader a private copy of a book (library.py share_link)
+  token TEXT PRIMARY KEY,
+  book TEXT NOT NULL,
+  creator INTEGER NOT NULL,
+  created INTEGER NOT NULL,
+  expires INTEGER NOT NULL,
+  once INTEGER NOT NULL,                   -- 1: it works one time only
+  uses INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS ai_amounts (     -- an amount of a paid AI service given to an account (access.py)
   id INTEGER PRIMARY KEY,
   user_id INTEGER NOT NULL,

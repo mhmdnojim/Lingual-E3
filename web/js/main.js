@@ -439,7 +439,7 @@ class App {
     window.addEventListener('hashchange', () => this.route());
     // No address of a page (or of the library): the book read last, else the library.
     const last = store.get('last', null);
-    if (!this.parseHash() && last && location.hash !== '#/' && !location.hash.startsWith('#/@/')) history.replaceState(null, '', `#/${last.book}/${last.page}`);
+    if (!this.parseHash() && last && location.hash !== '#/' && !location.hash.startsWith('#/@/') && !location.hash.startsWith('#/join/')) history.replaceState(null, '', `#/${last.book}/${last.page}`);
     this.route();
   }
 
@@ -547,11 +547,14 @@ class App {
   }
 
   parseHash() {
+    if (location.hash.startsWith('#/join/')) return null; // (a link of a book: route())
     const m = location.hash.match(/^#\/(\w+)\/([^/?]+)/);
     return m ? { book: m[1], page: decodeURIComponent(m[2]) } : null;
   }
 
   async route() {
+    const join = location.hash.match(/^#\/join\/([0-9a-f]{32})/);
+    if (join) { this.pendingOpts = null; this.library.open(); this.library.joinLink(join[1]); return; }
     const r = this.parseHash();
     const opts = this.pendingOpts || {};
     this.pendingOpts = null;

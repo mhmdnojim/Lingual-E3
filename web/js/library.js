@@ -787,10 +787,104 @@ export class Library {
       ...(item.kind === 'branch' ? [['New sub-branch…', 'plus', () => this.branchDialog(f)],
         ['New parent branch…', 'merge-up', () => this.parentDialog(f)], null, ['Delete…', 'trash', () => this.deleteBranch(f)]]
         : [own && !b.disc ? ['Settings and sharing…', 'sliders', () => this.settings(own)] : null,
+          ...this.shareRows(own, b),
           b.disc && this.me.disc ? ['Scripts of its audio and video…', 'transcribe', () => this.discScripts(b)] : null, null,
           b.link ? ['Delete this copy', 'trash', () => this.removeLink(item)] : b.disc ? null : ['Delete the book…', 'trash', () => this.remove(b)]]),
     ];
     return rows.filter((r, i, all) => r || (all.slice(0, i).some(Boolean) && all.slice(i + 1).some(Boolean) && all[i - 1]));
+  }
+
+  /**
+   * The sharing lines of a book's menu. An admin: a link (works for anyone, many times, or one time), make it
+   * public, give a private copy to chosen accounts. Anyone else, their own book: a link that works one time.
+   */
+  shareRows(own, b) {
+    if (!own || b.disc || own.status !== 'ready' || !own.canEdit || !this.user) return [];
+    if (this.user.admin) {
+      return [['Share link…', 'link', () => this.shareLink(own)],
+        own.visibility === 'public' ? null : ['Make this book public', 'books', () => this.makePublic(own)],
+        ['Give a private copy to accounts…', 'user', () => this.giveCopy(own)]].filter(Boolean);
+    }
+    return own.mine ? [['Share this book link (one time)…', 'link', () => this.shareLink(own)]] : [];
+  }
+
+  /** A link to a book: whoever opens it while logged in gets a private copy (a one-time link works for one person). */
+  async shareLink(book) {
+    const admin = !!this.user?.admin;
+    const out = el('input', { type: 'text', class: 'input', readonly: true, 'aria-label': 'The link' });
+    const note = el('p', { class: 'hint', role: 'status' });
+    const once = el('input', { type: 'checkbox', checked: true });
+    const copy = el('button', { class: 'btn primary', type: 'button', disabled: true }, 'Copy the link');
+    const say = (link) => {
+      out.value = link ? `${location.origin}/web/#/join/${link.token}` : '';
+      copy.disabled = !link;
+      note.textContent = link ? `Anyone who opens it and logs in (or creates an account) gets their own private copy of “${book.title}”. `
+        + `${link.once ? 'It works one time only: after the first person it stops.' : 'It works for anyone, many times.'} It ends in ${Math.round((link.expires - Date.now() / 1000) / 86400)} days.` : '';
+    };
+    const make = async () => {
+      copy.disabled = true; note.textContent = 'Making the link…';
+      try { say(await api('POST', `/api/books/${book.id}/share-link`, { once: admin ? once.checked : true })); }
+      catch (err) { out.value = ''; note.textContent = err.message; }
+    };
+    copy.addEventListener('click', async () => {
+      out.select();
+      try { await navigator.clipboard.writeText(out.value); toast('The link is copied.'); } catch { document.execCommand?.('copy'); toast('Copy the link (Ctrl+C).'); }
+    });
+    once.addEventListener('change', make);
+    openDialog(`Share: ${book.title}`, el('div', { class: 'lib-form' },
+      el('p', { class: 'hint' }, 'Send this link to the person. They get their own copy: what they change does not change yours.'),
+      admin ? el('label', { class: 'check' }, once, ' One time only (the first person who opens it)') : null,
+      out, note,
+      el('div', { class: 'form-buttons' }, el('button', { class: 'btn', type: 'button', onclick: make }, 'Make a new link'), el('span', { class: 'push' }),
+        el('button', { class: 'btn', type: 'button', onclick: closeDialog }, 'Close'), copy)));
+    make();
+  }
+
+  /** Admin: the book is public (everyone sees it); a book of another account: a public copy of the admin. */
+  async makePublic(book) {
+    if (!confirm(`Make “${book.title}” public? Everyone will see it in the public library.`)) return;
+    try {
+      const r = await api('POST', '/api/admin/book-gifts', { books: [book.id], users: [], public: true });
+      toast(r.public ? 'The book is public now.' : (r.problems[0] || 'Nothing was changed.'));
+      this.changed(book.id);
+    } catch (err) { toast(err.message); }
+  }
+
+  /** Admin: choose accounts; each gets its own private copy. */
+  async giveCopy(book) {
+    try {
+      const { books, users } = await giveBooksLoad();
+      openDialog(`Give a private copy: ${book.title}`, giveBooksPanel({ books, users, preselect: [book.id] }));
+    } catch (err) { toast(err.message); }
+  }
+
+  /** Someone opened a link of a book (#/join/<code>): what it gives, and a button to get it. */
+  async joinLink(token) {
+    const info = await api('GET', `/api/share/${token}`).catch((err) => ({ error: err.message }));
+    const leave = () => { closeDialog(); history.replaceState(null, '', '#/'); this.app.goHome?.(); };
+    if (info.error) {
+      openDialog('A book was shared with you', el('div', { class: 'lib-form' }, el('p', { class: 'form-msg', role: 'alert' }, info.error),
+        el('div', { class: 'form-buttons' }, el('button', { class: 'btn primary', type: 'button', onclick: leave }, 'Close'))));
+      return;
+    }
+    const msg = el('p', { class: 'form-msg', role: 'alert' });
+    const get = el('button', { class: 'btn primary', type: 'button' }, this.user ? 'Add it to my books' : 'Log in to get it');
+    get.addEventListener('click', async () => {
+      if (!this.user) { this.accountDialog('signup', 'Create a free account (or log in): then this link gives you the book.'); return; }
+      get.disabled = true; msg.textContent = '';
+      try {
+        const r = await api('POST', `/api/share/${token}/accept`, {});
+        closeDialog(); toast(`“${r.book.title}” is in My books.`);
+        history.replaceState(null, '', '#/');
+        this.scope = 'mine'; store.set('libScope', 'mine');
+        this.app.goHome?.();
+        this.changed?.(r.book.id);
+      } catch (err) { msg.textContent = err.message; get.disabled = false; }
+    });
+    openDialog('A book was shared with you', el('div', { class: 'lib-form' },
+      el('h3', { class: 'lib-progress-title' }, info.title),
+      el('p', { class: 'hint' }, `${info.by ? `${info.by} shares` : 'Shared'} this book with you${info.pages ? ` (${info.pages} pages)` : ''}. You get your own private copy. ${info.once ? 'This link works one time only.' : ''}`),
+      msg, el('div', { class: 'form-buttons' }, el('button', { class: 'btn', type: 'button', onclick: leave }, 'Not now'), get)));
   }
 
   /** The menu of an item under its button. */
