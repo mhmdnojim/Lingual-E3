@@ -652,6 +652,39 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       if (node?.isConnected) renderAll();
     }
   };
+  /** The selected box, which holds several lines, becomes one box for each line (in order, with the numbers after it). One click. */
+  const splitAreaLines = () => {
+    const d = mine(), area = d?.areas?.[sel], data = loaded.get(at);
+    if (!area) { status.textContent = 'Select the box first: click its number in the list, or its box on the page.'; return; }
+    if (!data?.words?.length || !data.width || !data.height) { status.textContent = 'This page is not loaded yet. Try again in a moment.'; return; }
+    const inside = data.words.filter((w) => {
+      const cx = (w.x + w.w / 2) / data.width, cy = (w.y + w.h / 2) / data.height;
+      return cx >= area.x && cx <= area.x + area.w && cy >= area.y && cy <= area.y + area.h;
+    }).sort((p, q) => (p.y + p.h / 2) - (q.y + q.h / 2));
+    if (!inside.length) { status.textContent = 'No words of the page are in this box.'; return; }
+    const heights = inside.map((w) => w.h).sort((p, q) => p - q), tall = heights[Math.floor(heights.length / 2)] || 10;
+    const lines = [];
+    for (const w of inside) {
+      const last = lines[lines.length - 1], mid = w.y + w.h / 2;
+      if (last && mid - last.mid <= tall * 0.6) { last.top = Math.min(last.top, w.y); last.bottom = Math.max(last.bottom, w.y + w.h); last.mid = (last.top + last.bottom) / 2; }
+      else lines.push({ top: w.y, bottom: w.y + w.h, mid });
+    }
+    if (lines.length < 2) { status.textContent = 'This box is one line already.'; return; }
+    remember();
+    const typed = typeof area.text === 'string' ? area.text.split(/\r?\n/).filter((t) => t.trim()) : null;
+    const pieces = lines.map((line, k) => {
+      const top = k ? (lines[k - 1].bottom + line.top) / 2 : Math.max(area.y * data.height, line.top - tall * 0.2);
+      const bottom = k < lines.length - 1 ? (line.bottom + lines[k + 1].top) / 2 : Math.min((area.y + area.h) * data.height, line.bottom + tall * 0.2);
+      const piece = { ...area, y: top / data.height, h: (bottom - top) / data.height };
+      if (typed && typed.length === lines.length) piece.text = typed[k]; else delete piece.text;
+      return piece;
+    });
+    const index = d.areas.indexOf(area);
+    d.areas.splice(index, 1, ...pieces);
+    sel = index; sentenceMergeOrder = [];
+    status.textContent = `The box is now ${pieces.length} boxes, one for each line (Undo takes it back). Press Apply to save it${built() ? `: page ${at} is then renumbered in reading order` : ''}.`;
+    renderAll();
+  };
   /** Boxes round what the page shows and its text has not (a table the scan's text layer missed): to be read with OCR and checked. */
   let findingMissing = false;
   const findMissing = async () => {
@@ -1292,6 +1325,8 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
         title: 'Combine the selected area box with the one before it' }));
       items.push(action('Merge with next area', () => mergeWith(1), 'merge-down', { disabled: sel < 0 || sel >= mine().areas.length - 1 || mergeMode,
         title: 'Combine the selected area box with the one after it' }));
+      items.push(action('Split box into lines', splitAreaLines, 'scissors', { disabled: sel < 0 || mergeMode,
+        title: 'Make the selected box into one box for each of its lines: one click' }));
       items.push(action(mergeAreaMode ? 'Cancel merge by area' : 'Merge areas inside a selection', beginMergeArea, 'select-area', { pressed: mergeAreaMode, disabled: mergeMode,
         title: 'Draw around two or more area boxes to combine them in place' }));
       toolNote.textContent = 'A merge is shown at once and Undo takes it back. Apply (the red button) saves it in the book: only the changed page is made again. '

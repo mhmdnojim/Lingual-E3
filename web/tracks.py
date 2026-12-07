@@ -23,6 +23,8 @@ ICON = '0OoQ©®⊙'  # (the ⊙ before a track's number, as OCR reads it)
 NAME = re.compile(r'(\d{1,2})[._-](\d{1,3})\.\w+$')  # the number at the end of a file's name: _1.26.mp3, 1-26.mp3
 MARK = re.compile(rf'^([{ICON}])?(\d{{1,2}})\.(\d{{1,2}})$')  # in a page: 1.26, 01.26 (⊙1.26), 1.2
 
+DASHED = re.compile(r'^(\d{1,2})-(\d{1,2})$')  # a track's number printed small beside its loudspeaker, as in the Chinese books: 15-4 (= 15.04)
+
 
 def track_of(name):
     """The track's number in a file's name: (1, 26) for "…_1.26.mp3" (1.02 and 1.2 the same), or None."""
@@ -39,7 +41,14 @@ def marks(doc):
     for k, w in enumerate(words):
         lines.setdefault(w[5], []).append(k)
     for k, w in enumerate(words):
-        m = MARK.match(w[4].strip('.,;:!?()'))
+        word = w[4].strip('.,;:!?()')
+        d = DASHED.match(word)
+        if d:  # (alone on its line, or last on it and smaller than the words before it: a label, not a range such as 3-4 pages)
+            others = [words[j] for j in lines[w[5]] if j != k]
+            if not others or (lines[w[5]][-1] == k and w[3] < 0.8 * max(o[3] for o in others)) or len(others) == 1 and len(others[0][4]) <= 2:
+                out.append(((int(d.group(1)), int(d.group(2))), k, False))
+            continue
+        m = MARK.match(word)
         if not m:
             continue
         icon = m.group(1) is not None

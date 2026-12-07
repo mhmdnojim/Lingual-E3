@@ -5,6 +5,7 @@ import { $, $$, deviceId, el, icon, store, toast } from './util.js';
 import { openDialog as showDialog, closeDialog } from './media.js';
 import { designEditor, framed } from './designs.js';
 import { speechDialog } from './transcription.js';
+import { speech } from './speech.js';
 import { requestAILayout } from './layout-ai.js';
 import { usersAdmin } from './admin-users.js';
 import { permissionsAdmin } from './admin-permissions.js';
@@ -1681,18 +1682,34 @@ export class Library {
   wizardVoice() {
     const { book } = this.wiz.ctx;
     if (!this.wiz.filled(4)) {
-      const openAt = async (tab) => {
-        await this.wizardFinish();
-        await this.app.pageReady;
-        if (tab) this.app.openSettings?.(tab);
-      };
       const here = el('div', { class: 'wizard-here' }); // (the settings of the book, in this page)
+      // The book's audio is made here, in this page (the book is opened behind this panel; its progress is shown here): the panel stays open.
+      const audioBar = el('div', { class: 'rec-progress', hidden: true }, el('div'));
+      const audioSay = el('p', { class: 'hint', role: 'status', 'aria-live': 'polite' });
+      const makeAudio = async (button) => {
+        button.disabled = true; audioBar.hidden = false; audioSay.classList.remove('form-msg'); audioSay.textContent = 'Opening the book…';
+        let watch = null;
+        try {
+          if (this.app.book?.id !== book.id) { await this.app.go(book.id, '1'); await this.app.pageReady; }
+          const source = $('#offline-status'), fill = $('#offline-progress')?.firstElementChild;
+          const share = $('#offline-share');
+          if (share && this.app.book?.canEdit) share.checked = true; // (every reader hears it)
+          const mirror = () => { audioSay.textContent = source.textContent; audioBar.firstChild.style.width = fill?.style.width || ''; };
+          watch = new MutationObserver(mirror);
+          watch.observe(source, { childList: true, characterData: true, subtree: true });
+          if (fill) watch.observe(fill, { attributes: true, attributeFilter: ['style'] });
+          await this.app.recordings.generateOfflineVoice(speech.currentVoice('en'), 'book');
+          mirror();
+        } catch (err) { audioSay.classList.add('form-msg'); audioSay.textContent = err.message || 'The audio could not be made.'; } finally {
+          watch?.disconnect(); button.disabled = false;
+        }
+      };
       this.wiz.put(4, wizardPage({ title: 'Voice and sharing',
         text: 'Optional. The book is read aloud by the voice of each reader’s device. To give every reader the same natural voice — also on a phone that has none — make the book’s audio: it is kept with the book.',
         content: [el('div', { class: 'wizard-actions' },
-          el('button', { class: 'btn', type: 'button', onclick: () => openAt('voice') }, 'Make the book’s audio (opens the book at Settings → Voice)'),
+          el('button', { class: 'btn primary', type: 'button', onclick: (e) => makeAudio(e.currentTarget) }, 'Make the book’s audio'),
           el('button', { class: 'btn', type: 'button', onclick: () => this.settings(book, { into: (form) => here.replaceChildren(form), done: () => here.replaceChildren() }) },
-            'Settings and sharing (public or private, licence)')), here],
+            'Settings and sharing (public or private, licence)')), audioBar, audioSay, here],
         back: () => this.wizardBack(4), next: () => this.wizardGoto(5), nextLabel: 'Next: finish' }));
     }
     this.wiz.show(4);
@@ -1808,7 +1825,13 @@ export class Library {
     const buttons = [
       el('button', { class: 'btn media-add-folder', type: 'button', onclick: () => folder.click() }, 'Add a folder…'),
       el('button', { class: 'btn primary media-add-files', type: 'button', onclick: () => files.click() }, 'Add files…'),
-      el('button', { class: 'btn danger-btn', type: 'button', hidden: true, onclick: () => removeAll() }, 'Take them all out')];
+      el('button', { class: 'btn danger-btn', type: 'button', hidden: true, onclick: () => removeAll() }, 'Take them all out'),
+      el('button', { class: 'btn', type: 'button', hidden: true, title: 'Look again on every page for the number of each recording (⊙1.26, or 15-4 beside a loudspeaker) and put its play button there',
+        onclick: async (e) => {
+          const button = e.currentTarget; button.disabled = true; state.textContent = 'Putting their buttons on the pages…';
+          try { show(await api('POST', `/api/books/${b.id}/tracks/place`)); changed(); } catch (err) { state.textContent = err.message; }
+          button.disabled = false;
+        } }, 'Put their buttons on the pages again')];
     // Their scripts, written by speech recognition (transcription.py: ElevenLabs or this computer): every file's
     // state is shown; some or all can be written, paused, continued or cancelled.
     let items = [], canTranscribe = false, polling = null;
@@ -1826,14 +1849,38 @@ export class Library {
     const resumeBtn = el('button', { class: 'btn', type: 'button', onclick: () => transcribeSome(items.filter((i) => i.transcript?.state === 'paused' && (!picked.size || picked.has(i.file))).map((i) => i.file)) }, 'Continue');
     const cancelBtn = el('button', { class: 'btn danger-btn', type: 'button', onclick: () => stopSome(false) }, 'Cancel');
     const note = el('p', { class: 'hint media-script-note' });
+    // Who writes the scripts (ElevenLabs, OpenAI or this computer): shown here, and asked before it starts. The settings open in this page, not in a window over it.
+    const ENGINES = [['eleven', 'ElevenLabs', 'on the internet; each hour of sound costs some of your ElevenLabs credits'],
+      ['openai', 'OpenAI Whisper', 'on the internet; it costs a few cents for each hour of sound'],
+      ['local', 'This computer (Whisper)', 'free and without internet, but slow']];
+    let speechInfo = null;
+    const speechHere = el('div', { class: 'speech-here' });
+    const engineSel = el('select', { class: 'select', 'aria-label': 'Who writes the scripts' }, ...ENGINES.map(([k, name]) => el('option', { value: k }, name)));
+    const engineNote = el('span', { class: 'hint' });
+    const engineRow = el('div', { class: 'media-engine' }, el('label', { class: 'media-engine-label' }, el('b', {}, 'Written by: '), engineSel), engineNote);
+    const engineInfo = () => ENGINES.find(([k]) => k === (speechInfo?.engine || 'eleven')) || ENGINES[0];
+    const drawEngine = () => {
+      if (!speechInfo) return;
+      engineSel.value = engineInfo()[0];
+      engineSel.disabled = !speechInfo.owner;
+      const missing = { eleven: !speechInfo.ready && 'no ElevenLabs key yet', openai: !speechInfo.openaiReady && 'no OpenAI key yet', local: !speechInfo.local && 'Whisper is not installed' }[engineInfo()[0]];
+      engineNote.textContent = missing ? ` ${missing}: open Speech recognition settings below.` : ` ${engineInfo()[2]}.${speechInfo.owner ? ' You can choose another here.' : ' Only the owner of the website changes this.'}`;
+    };
+    engineSel.addEventListener('change', async () => {
+      try { speechInfo = await api('PUT', '/api/speech-ai', { engine: engineSel.value }); } catch (err) { toast(err.message); }
+      drawEngine();
+    });
+    api('GET', '/api/speech-ai').then((d) => { speechInfo = d; drawEngine(); }).catch(() => {});
     const scripts = el('section', { class: 'media-scripts', hidden: true },
       el('h4', {}, 'Scripts: the words of each recording'),
       sum, overallBar,
       el('label', { class: 'check media-script-all' }, selectAll, selectAllText),
       list,
       el('div', { class: 'form-buttons media-script-buttons' }, goSel, goAll, pauseBtn, resumeBtn, cancelBtn),
-      note,
-      el('button', { class: 'link-btn', type: 'button', onclick: () => speechDialog(this.app), title: 'ElevenLabs or this computer' }, 'Speech recognition settings…'));
+      engineRow, note,
+      el('button', { class: 'link-btn', type: 'button', title: 'ElevenLabs, OpenAI or this computer: the key, and any file transcribed',
+        onclick: () => { if (speechHere.childNodes.length) speechHere.replaceChildren(); else speechDialog(this.app, (d) => { speechInfo = d; drawEngine(); }, speechHere); } }, 'Speech recognition settings…'),
+      speechHere);
     const stateOf = (i) => i.transcript?.state || 'idle';
     const renderScripts = () => {
       scripts.hidden = !items.length || !canTranscribe;
@@ -1881,6 +1928,7 @@ export class Library {
     };
     const show = (d) => {
       buttons[2].hidden = !d.files;
+      buttons[3].hidden = !d.files;
       const lost = d.unplaced.length ? ` Not found on a page: ${d.unplaced.slice(0, 6).join(', ')}${d.unplaced.length > 6 ? ` and ${d.unplaced.length - 6} more` : ''}.` : '';
       state.textContent = d.files ? `${d.files} recording${d.files === 1 ? '' : 's'} (${Math.round(d.bytes / 2 ** 20)} MB): ${d.placed} with a play button on their page.${lost}`
         : 'None yet. Add the folder of the book’s audio (and video), for example its Student’s Book CD: a play button goes where each one’s number is printed on the pages (⊙1.26 → …_1.26.mp3).';
@@ -1889,8 +1937,12 @@ export class Library {
       renderScripts();
     };
     const transcribeSome = async (files) => {
-      if (!confirm('Write down what is said in these recordings? '
-        + 'With ElevenLabs each hour of sound costs some of your credits; on this computer it takes long. You can pause or cancel it.')) return;
+      try { speechInfo = await api('GET', '/api/speech-ai'); drawEngine(); } catch { /* the server says it when it starts */ }
+      const [, name, cost] = engineInfo();
+      if (!confirm(`Write down what is said in these recordings with ${name}?
+
+${name}: ${cost}.
+To use another, press Cancel and choose it in “Written by”. You can pause or cancel it while it works.`)) return;
       goSel.disabled = goAll.disabled = true;
       try {
         const d = await api('POST', `/api/books/${b.id}/tracks/transcribe`, files ? { files } : {});

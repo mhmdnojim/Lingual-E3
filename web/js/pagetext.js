@@ -1,3 +1,4 @@
+import { cjkEdge } from './segment.js';
 // Model of one page's OCR text: words with boxes, grouped into sentences,
 // clauses and blocks (see web/tools/segment_text.py for the file format).
 // A word with width and height 0 has no place on the page image (e.g. text added by hand).
@@ -56,9 +57,15 @@ export class PageText {
 
   count(mode) { return (mode === 'clause' ? this.clause : this.sent).length; }
 
+  /** Two Chinese characters side by side (a sentence cut at the end of a line, then joined): no space, no pause between them. */
+  joined(k) {
+    const next = this.words[k + 1];
+    return !!next && cjkEdge(this.words[k][T].at(-1)) && cjkEdge(next[T][0]);
+  }
+
   text(a, b) {
     let s = '';
-    for (let k = a; k < b; k++) s += this.words[k][T] + (this.words[k][SPACE] && k < b - 1 ? ' ' : '');
+    for (let k = a; k < b; k++) s += this.words[k][T] + (this.words[k][SPACE] && k < b - 1 && !this.joined(k) ? ' ' : '');
     return s.trim();
   }
 
@@ -81,7 +88,7 @@ export class PageText {
       const spoken = speakable(this.words[k][T]);
       starts.push({ w: k, at: text.length });
       text += spoken;
-      if (this.words[k][SPACE] && spoken) text += ' ';
+      if (this.words[k][SPACE] && spoken && !this.joined(k)) text += ' ';
     }
     return { text: text.replace(/\s+/g, ' ').trim(), starts };
   }

@@ -10,7 +10,7 @@ const CJK_OPEN = '（《〈「『【', CJK_CLOSE = '。，、；：！？）》�
 // letters (pinyin, English), or punctuation alone.
 const CJK_PIECE = new RegExp(`[${CJK_OPEN}]*(?:[${CJK_CHARS}]|[^${CJK_OPEN}${CJK_CLOSE}${CJK_CHARS}]+)[${CJK_CLOSE}]*`
   + `|[${CJK_OPEN}${CJK_CLOSE}]+`, 'gu');
-const cjkEdge = (ch) => !!ch && (CJK.test(ch) || CJK_OPEN.includes(ch) || CJK_CLOSE.includes(ch));
+export const cjkEdge = (ch) => !!ch && (CJK.test(ch) || CJK_OPEN.includes(ch) || CJK_CLOSE.includes(ch));
 
 /** Does text contain Chinese (Japanese, Korean) characters? */
 export const hasCJK = (text) => CJK.test(text);

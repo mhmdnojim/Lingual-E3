@@ -337,13 +337,13 @@ export class PageView {
   }
 
   /** Ordering by areas: the areas drawn so far, with their numbers ([rect]). */
-  showAreas(areas) {
+  showAreas(areas, numbers = null) {
     const size = Math.round(this.W / 28);
     this.gAreas.replaceChildren(...areas.map((r, k) => {
       const g = svg('g');
       g.append(svg('rect', { x: r.x, y: r.y, width: r.w, height: r.h, rx: 8 }));
       const label = svg('text', { x: r.x + size * 0.4, y: r.y + size * 1.05 });
-      label.textContent = k + 1;
+      label.textContent = numbers?.[k] ?? k + 1;
       g.append(label);
       return g;
     }));

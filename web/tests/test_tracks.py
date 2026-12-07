@@ -40,6 +40,14 @@ class NumbersTest(unittest.TestCase):
         self.assertTrue(tracks.marks(doc)[0][2])  # (01.26: its ⊙ read as 0)
 
 
+    def test_dashed_label_beside_the_loudspeaker(self):
+        # The Chinese books print "15-4" small after the heading (track 15.04); a range in a sentence is not one.
+        doc = page('二 生词 Shengci New Words 15-4', 'He read pages 3-4 today')
+        doc['words'][5][3] = 12  # (the label is smaller than the words before it)
+        self.assertEqual([t for t, _, _ in tracks.marks(doc)], [(15, 4)])
+        self.assertEqual([t for t, _, _ in tracks.marks(page('15-3'))], [(15, 3)])
+
+
 class BookTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='lingua-tracks-test-')

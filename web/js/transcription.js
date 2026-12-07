@@ -49,10 +49,11 @@ export function cuesSrt(cues) {
  * and any audio or video file transcribed — its lines shown with it (translated as the scripts of the
  * books are), to copy or download. onChange(info): the way was changed.
  */
-export async function speechDialog(app, onChange = null) {
+export async function speechDialog(app, onChange = null, into = null) {
   const how = el('div', { class: 'speech-how' }, el('p', { class: 'hint' }, 'Asking how recordings are transcribed here…'));
   const body = el('div', { class: 'speech-dialog' }, el('h4', {}, 'How'), how, el('h4', {}, 'Transcribe a file'), fileBox(app));
-  openDialog('Speech recognition', body, () => body.querySelectorAll('audio, video').forEach((m) => m.pause()));
+  // (into: shown inside that page, so that the window it is in stays open)
+  if (into) into.replaceChildren(body); else openDialog('Speech recognition', body, () => body.querySelectorAll('audio, video').forEach((m) => m.pause()));
   let info;
   try { info = await api('GET', '/api/speech-ai'); } catch (err) { how.replaceChildren(el('p', { class: 'hint err' }, err.message)); return; }
 

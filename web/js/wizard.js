@@ -18,6 +18,7 @@ export class Wizard {
   constructor(title) {
     this.index = 0;
     this.done = new Set(); // steps shown as done (✓) whatever the one open
+    this.visited = new Set([0]);
     this.ctx = null;       // what the owner of the wizard keeps here (the book, its options)
     this.canGo = (i) => this.filled(i);
     this.onGo = (i) => { if (this.filled(i)) this.show(i); };
@@ -53,6 +54,7 @@ export class Wizard {
   show(i) {
     if (i < 0 || i >= STEPS.length) return;
     this.index = i;
+    if (i > 0) this.visited.add(i); // (a step opened once shows as done when another is open)
     this.track.style.transform = `translateX(-${i * 100}%)`;
     this.slides.forEach((slide, k) => {
       slide.inert = k !== i;
@@ -66,8 +68,9 @@ export class Wizard {
   /** The steps above the pages: the one now marked, the done ones with a tick, those that can be opened as buttons. */
   draw() {
     this.header.replaceChildren(...STEPS.map(([key, label], i) => {
-      const state = i === this.index ? 'now' : i < this.index || this.done.has(i) ? 'done' : 'next';
-      const inside = [el('span', { class: 'wizard-n' }, state === 'done' ? '✓' : String(i + 1)), el('span', { class: 'wizard-t' }, label)];
+      const state = i === this.index ? 'now' : i < this.index || this.done.has(i) || this.visited.has(i) ? 'done' : 'next';
+      const last = i === STEPS.length - 1;
+      const inside = [el('span', { class: 'wizard-n' }, state === 'done' || (last && state === 'now') ? '✓' : String(i + 1)), el('span', { class: 'wizard-t' }, label)];
       return el('li', { class: `wizard-step ${state}`, dataset: { step: key }, ...(state === 'now' ? { 'aria-current': 'step' } : {}) },
         state !== 'now' && this.canGo(i)
           ? el('button', { type: 'button', class: 'wizard-link', title: `Go to: ${label}`, onclick: () => this.onGo(i) }, ...inside)

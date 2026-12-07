@@ -2,7 +2,7 @@
 // paragraphs, and mark where a sentence is on the page. Each page is saved on the local
 // server (web/edits/), so corrections survive a rebuild of web/data.
 import { $, $$, el, icon, toast, forgetJSON, store } from './util.js';
-import { clauseRanges, tokenize } from './segment.js';
+import { clauseRanges, tokenize, cjkEdge } from './segment.js';
 import { replacePicture } from './pictures.js';
 import { PlayButtons } from './playbuttons.js';
 
@@ -44,8 +44,11 @@ export function toDoc(model) {
   return { words, sent, clause, blocks };
 }
 
+/** Words joined into one sentence: no space left between two Chinese characters (a sentence cut at the end of a line has one). */
+const glue = (words) => words.map((w, k) => (k < words.length - 1 && w.sp && cjkEdge(w.t.at(-1)) && cjkEdge(words[k + 1].t[0]) ? { ...w, sp: 0 } : w));
+
 export const sentenceText = (words) =>
-  words.map((w, k) => w.t + (w.sp || k === words.length - 1 ? ' ' : '')).join('').trim();
+  glue(words).map((w, k) => w.t + (w.sp || k === words.length - 1 ? ' ' : '')).join('').trim();
 
 // The words of typed text (Chinese: one per character, see tokenize()).
 const tokensOf = (text) => tokenize(text).map((w) => w.t);
@@ -311,15 +314,27 @@ export const OPS = {
     model[bi].splice(si, 1, ...pieces);
     return { bi, si: si + 1 };
   },
+  /** Each of these sentences ([{bi, si}]; none: this one) cut into one sentence for each line it has on the page. */
+  splitLines(model, bi, si, targets) {
+    const list = (targets?.length ? targets : [{ bi, si }]).slice().sort((p, q) => q.bi - p.bi || q.si - p.si);
+    for (const t of list) {
+      const words = model[t.bi]?.[t.si];
+      if (!words) continue;
+      const starts = words.map((w, k) => k).filter((k) => k > 0 && words[k].line != null && words[k - 1].line != null && words[k].line !== words[k - 1].line);
+      const pieces = cutAt(words, new Set(starts));
+      if (pieces.length > 1) model[t.bi].splice(t.si, 1, ...pieces);
+    }
+    return { bi, si };
+  },
   mergeNext(model, bi, si) {
     const block = model[bi];
     if (si < block.length - 1) {
-      block[si] = block[si].concat(block[si + 1]);
+      block[si] = glue(block[si].concat(block[si + 1]));
       block.splice(si + 1, 1);
     } else if (bi < model.length - 1) {
       // The sentence goes on in the next paragraph: join the two paragraphs.
       const next = model[bi + 1];
-      block[si] = block[si].concat(next[0]);
+      block[si] = glue(block[si].concat(next[0]));
       block.push(...next.slice(1));
       model.splice(bi + 1, 1);
     }
@@ -429,14 +444,14 @@ export const OPS = {
   },
   mergeMany(model, bi, si, list) { // into one sentence, in reading order, where the first one is
     const [first, ...rest] = inOrder(list);
-    model[first.bi][first.si] = inOrder(list).flatMap((p) => model[p.bi][p.si]);
+    model[first.bi][first.si] = glue(inOrder(list).flatMap((p) => model[p.bi][p.si]));
     for (const p of rest.reverse()) removeSentence(model, p.bi, p.si);
     return { bi: first.bi, si: first.si };
   },
   mergeOrdered(model, bi, si, list) { // keep the first picked sentence as the anchor; append later picks in click order
     const ordered = list.map((p) => ({ ...p, words: model[p.bi]?.[p.si] })).filter((p) => p.words);
     if (ordered.length < 2) return { bi, si };
-    const merged = ordered.flatMap((p) => p.words);
+    const merged = glue(ordered.flatMap((p) => p.words));
     const anchor = ordered[0];
     model[anchor.bi][anchor.si] = merged;
     for (const p of inOrder(ordered.slice(1)).reverse()) removeSentence(model, p.bi, p.si);
@@ -1340,7 +1355,10 @@ export class TextEditor {
   commitText() {
     const ta = this.box.querySelector('.esent.sel textarea');
     if (!this.active || !ta || !this.sel || !this.sel.view.doc) return;
-    if (tokensOf(ta.value).join(' ') !== tokensOf(this.currentText(this.sel)).join(' ')) this.run('text', ta.value);
+    // (the words, and the spaces between them: taking a space out of two Chinese characters is a change too)
+    const words = this.selWords(), typed = tokenize(ta.value);
+    const sig = (list, last) => list.map((w, k) => w.t + (k === list.length - 1 ? last : w.sp ? ' ' : '')).join('');
+    if (sig(typed, '') !== sig(words, '')) this.run('text', ta.value);
   }
 
   tool(op, btn) {
@@ -1827,7 +1845,8 @@ export class TextEditor {
   waitForArea(o) {
     for (const view of this.app.views) {
       view.stopMarking();
-      view.showAreas(o.view === view ? [...(o.base?.areas.map((a) => a.rect) || []), ...o.areas] : []); // (more areas: after those read before)
+      const drawn = o.view === view ? [...(o.base?.areas.map((a) => a.rect) || []), ...o.areas] : []; // (more areas: after those read before)
+      view.showAreas(drawn, this.readingAreas === o ? this.areaNumbers(view, drawn) : null);
       if (o.view && view !== o.view) continue;
       view.startMarking((rect) => {
         if (this.ordering !== o && this.readingAreas !== o) return;
@@ -1836,6 +1855,21 @@ export class TextEditor {
         this.render();
       });
     }
+  }
+
+  /**
+   * The number each area drawn to read would have in the page: by its place among the sentences
+   * there (top to bottom, then left to right), not 1, 2, 3 in the order drawn.
+   */
+  areaNumbers(view, rects) {
+    if (!view?.text || !view.doc) return rects.map((_, k) => k + 1);
+    const lineH = lineHeight(view.doc) || 20;
+    const spots = view.doc.sent.map(([a, b]) => {
+      const rs = view.text.rects(a, b, 0);
+      return rs.length ? { x: Math.min(...rs.map((r) => r.x)), y: Math.min(...rs.map((r) => r.y)) } : null;
+    }).filter(Boolean);
+    const before = (p, q) => (Math.abs(p.y - q.y) > lineH * 0.6 ? p.y < q.y : p.x < q.x);
+    return rects.map((r, k) => 1 + spots.filter((s) => before(s, r)).length + rects.filter((o, j) => j !== k && (before(o, r) || (!before(r, o) && j < k))).length);
   }
 
   stopOrdering() {
@@ -2001,6 +2035,17 @@ export class TextEditor {
           }
           this.run('moveMany', chosen[0].list, s);
         }
+        return true;
+      }
+      case 'split-lines': { // one click: each chosen sentence (else the selected one) becomes one sentence for each of its lines
+        this.commitText();
+        if (chosen.length > 1) { toast('Choose sentences from one page at a time.'); return true; }
+        const target = chosen.length ? { view: chosen[0].view, list: chosen[0].list } : this.sel?.view.doc ? { view: this.sel.view, list: [{ bi: this.sel.bi, si: this.sel.si }] } : null;
+        if (!target) { toast('Click a sentence (or choose some) first.'); return true; }
+        const before = target.view.doc.sent.length;
+        this.run('splitLines', target.list, { view: target.view, ...target.list[0] });
+        const made = target.view.doc.sent.length - before;
+        toast(made > 0 ? `Split into lines: ${made} new sentence${made === 1 ? '' : 's'}. Ctrl+Z (or Undo) joins them again.` : 'Nothing to split: it is one line.');
         return true;
       }
       case 'merge-selected': {
@@ -2269,7 +2314,8 @@ export class TextEditor {
       if (!view.text) { view.showOutlines([]); view.showFrame(null); continue; }
       const set = inAreas ? (this.ordering.view === view ? inAreas : null) : this.checked.get(view);
       const selected = this.sel?.view === view && view.doc?.blocks[this.sel.bi] ? this.flatIndex(this.sel) : -1;
-      const quiet = !!(this.readingAreas || this.ocrPreview || this.pageRead || this.boxing || this.marking); // (the numbers of the sentences would cover the page)
+      // (the numbers would cover the page only while text is reviewed; drawing areas to read keeps them: the new areas are numbered by place among them)
+      const quiet = !!(this.ocrPreview || this.pageRead || this.boxing || this.marking);
       view.showOutlines(view.doc.sent.map(([a, b], s) => ({
         rects: view.text.rects(a, b, 0.08), n: s + 1, cls: `o${quiet ? ' quiet' : ''}${s === selected ? ' sel' : ''}${set?.has(s) ? ' chk' : ''}${this.mergeSequence?.view === view && this.mergeSequence.list.some((p) => view.doc.blocks[p.bi]?.[0] + p.si === s) ? ' merge-picked' : ''}`,
       })));
