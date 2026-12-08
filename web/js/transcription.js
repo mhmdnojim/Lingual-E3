@@ -2,7 +2,7 @@
 // on this computer, or by ElevenLabs with its key). It goes on in the server if the player is closed.
 // speechDialog: how it is done (ElevenLabs's key, or this computer), and any file transcribed.
 import { downloadText, el, icon } from './util.js';
-import { openDialog, repeatButton, Transcript } from './media.js';
+import { closeDialog, openDialog, repeatButton, Transcript } from './media.js';
 import { ScriptTranslation } from './translation.js';
 
 export const AUTO_NOTE = 'Made by speech recognition: it may have mistakes.';
@@ -119,6 +119,30 @@ function fileBox(app) {
   const bar = el('div', { class: 'rec-progress', hidden: true }, el('div'));
   const state = el('p', { class: 'hint', 'aria-live': 'polite' }, 'An MP3, a video, a voice message … of any length (up to 1000 MB).');
   const result = el('div', { class: 'speech-result' });
+  // A book of one's own is open: the file is added to it, on the page where its number is printed (else this page).
+  const book = app.book?.canEdit && /^L[0-9a-f]{10}$/.test(app.book.id) ? app.book : null;
+  const pageNow = book?.pages[app.idx]?.n;
+  const keep = el('input', { type: 'checkbox', checked: true });
+  const keepRow = book ? el('label', { class: 'check speech-keep' }, keep, ` Add it to this book (its numbered page, else page ${pageNow})`) : null;
+  const addToBook = async (f) => {
+    const sent = await send(`/api/books/${book.id}/tracks?name=${encodeURIComponent(f.name)}`, f,
+      (x) => { bar.firstChild.style.width = `${Math.round(x * 100)}%`; state.textContent = `Adding it to the book: ${Math.round(x * 100)}%`; }, 'PUT');
+    await api('POST', `/api/books/${book.id}/tracks/place`);
+    app.forgetBook(book.id);
+    let fresh = await app.loadBook(book.id);
+    const onPage = () => fresh.pages.find((p) => (p.a || []).some((a) => a.src?.endsWith(sent.file)));
+    if (!onPage()) { // (its number is on no page: its button at the top of the page open now)
+      const page = fresh.pages.find((p) => p.n === pageNow);
+      await api('POST', `/api/books/${book.id}/buttons/${pageNow}`, { file: sent.file, x: (page?.w || 1000) * 0.9, y: (page?.h || 1400) * 0.06 });
+      app.forgetBook(book.id);
+      fresh = await app.loadBook(book.id);
+    }
+    const page = onPage();
+    if (!page) throw new Error('The file was added to the book, but its play button could not be placed.');
+    closeDialog();
+    await app.reloadBook();
+    await app.audio.openAt(book.id, page.n, page.a.find((a) => a.src?.endsWith(sent.file)).src); // (played there, and transcribed)
+  };
   file.addEventListener('change', () => { go.disabled = !file.files[0]; });
   go.addEventListener('click', async () => {
     const f = file.files[0];
@@ -128,6 +152,7 @@ function fileBox(app) {
     state.classList.remove('err');
     bar.hidden = false;
     try {
+      if (keepRow && keep.checked && /\.(mp3|m4a|wav|ogg|mp4|webm)$/i.test(f.name)) { await addToBook(f); return; }
       const sent = await send(`/api/transcribe-file?name=${encodeURIComponent(f.name)}`, f,
         (x) => { bar.firstChild.style.width = `${Math.round(x * 100)}%`; state.textContent = `Sending it: ${Math.round(x * 100)}%`; });
       let job = { state: 'queued', message: 'Waiting to transcribe…' };
@@ -147,7 +172,7 @@ function fileBox(app) {
     go.disabled = !file.files[0];
   });
   return el('div', { class: 'speech-file' }, el('label', { class: 'field' }, el('span', {}, 'The file'), file),
-    el('div', { class: 'form-buttons' }, go), bar, state, result);
+    keepRow, el('div', { class: 'form-buttons' }, go), bar, state, result);
 }
 
 /** Is the window of this still open? */
@@ -184,10 +209,10 @@ function showResult(app, box, f, job) {
 }
 
 /** Send one file (the body as it is) with progress (POST). */
-function send(url, file, onProgress) {
+function send(url, file, onProgress, method = 'POST') {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open('POST', url);
+    x.open(method, url);
     x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
     x.onload = () => {
       let d = {};

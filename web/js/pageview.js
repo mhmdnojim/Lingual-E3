@@ -122,7 +122,7 @@ export class PageView {
       if (!start) return;
       const r = box(start, toPage(e));
       this.stopMarking();
-      done(r.w > 12 && r.h > 8 ? r : null);
+      done(r.w > 12 && r.h > 8 ? r : null, toPage(e), e); // (no box drawn: where it was clicked)
     });
     this.markLayer = layer;
     this.el.append(layer);
@@ -312,9 +312,9 @@ export class PageView {
       for (const r of rects) g.append(svg('rect', { x: r.x, y: r.y, width: r.w, height: r.h, rx: 4 }));
       // Offset by screen pixels so the index clears the selected frame's northwest resize handle
       // at every zoom level.
-      const scale = this.el.clientWidth / this.W;
-      const clearHandle = scale > 0 ? 18 / scale : this.W / 40;
-      const label = svg('text', { x: rects[0].x + clearHandle, y: rects[0].y - 3 });
+      // Small, and left of the sentence's first line (in the blank beside it), so that it covers no other sentence.
+      const size = Math.max(8, Math.min(rects[0].h * 0.5, this.W / 75));
+      const label = svg('text', { x: rects[0].x - size * 0.2, y: rects[0].y + size * 0.8, 'text-anchor': 'end', style: `font-size:${size}px;stroke-width:${size / 4}px` });
       label.textContent = n;
       g.append(label);
       return g;
@@ -338,11 +338,11 @@ export class PageView {
 
   /** Ordering by areas: the areas drawn so far, with their numbers ([rect]). */
   showAreas(areas, numbers = null) {
-    const size = Math.round(this.W / 28);
+    const size = Math.round(this.W / 60);
     this.gAreas.replaceChildren(...areas.map((r, k) => {
       const g = svg('g');
       g.append(svg('rect', { x: r.x, y: r.y, width: r.w, height: r.h, rx: 8 }));
-      const label = svg('text', { x: r.x + size * 0.4, y: r.y + size * 1.05 });
+      const label = svg('text', { x: r.x - size * 0.2, y: r.y + size, 'text-anchor': 'end', style: `font-size:${size}px` });
       label.textContent = numbers?.[k] ?? k + 1;
       g.append(label);
       return g;

@@ -24,6 +24,19 @@ NAME = re.compile(r'(\d{1,2})[._-](\d{1,3})\.\w+$')  # the number at the end of 
 MARK = re.compile(rf'^([{ICON}])?(\d{{1,2}})\.(\d{{1,2}})$')  # in a page: 1.26, 01.26 (⊙1.26), 1.2
 
 DASHED = re.compile(r'^(\d{1,2})-(\d{1,2})$')  # a track's number printed small beside its loudspeaker, as in the Chinese books: 15-4 (= 15.04)
+# The same read again bigger (library.scan_labels: ocr.small_print), as OCR may read its 0 and 1 (O2-1, 02-l), in brackets or not.
+# (the loudspeaker before it may be read with it, as signs: "»)02-1")
+SMALL = re.compile(r'^[^0-9A-Za-z]{0,3}([0-9OoIl|]{1,2})[-–—_~]([0-9OoIl|]{1,2})[)\]]?$')
+DIGITS = str.maketrans('OoIl|', '00111')
+
+
+def label_of(text):
+    """The track's number of a word read again bigger: (2, 1) for "02-1" (or "O2-1", "02-l"), or None. Two real digits at least."""
+    word = str(text or '').strip('.,;:\'"')
+    m = SMALL.match(word)
+    if not m or sum(ch.isdigit() for ch in word) < 2:
+        return None
+    return tuple(int(g.translate(DIGITS)) for g in m.groups())
 
 
 def track_of(name):
@@ -87,14 +100,23 @@ def save(folder, items):
     os.replace(path + '.tmp', path)
 
 
-def buttons(items, docs, address):
+def buttons(items, docs, address, small=None):
     """The play buttons of the recordings (items) on the pages (docs: {page number: its text
-    document}): {page number: [button]}, and the recordings on no page. address(file): its address."""
+    document}): {page number: [button]}, and the recordings on no page. address(file): its address.
+    small: {page number: [[text, x, y, w, h]]}, the small print of the pages read again bigger
+    (library.scan_labels): a recording whose number is not in the pages' text is looked for there —
+    smaller than most words of its page (a label beside a loudspeaker, not a number in the text)."""
     by_track = {}
     for it in items:
         if it.get('track'):
             by_track.setdefault(tuple(it['track']), it)  # (two with one number: the first)
-    out, placed = {}, set()
+    out, placed, in_text = {}, set(), set()
+
+    def put(n, it, x, y):
+        placed.add(it['file'])
+        out.setdefault(n, []).append({'t': it['kind'], 'x': round(max(0, x)), 'y': round(y), 'title': title(it),
+                                      'src': address(it['file']), 'script': None, 'added': True})
+
     for n, doc in docs.items():
         seen = set()
         for t, k, icon in marks(doc):
@@ -102,11 +124,20 @@ def buttons(items, docs, address):
             if not it or t in seen or str(n) in (it.get('skip') or ()):  # (moved or taken away there by hand)
                 continue
             seen.add(t)
-            placed.add(it['file'])
+            in_text.add(t)
             x, y, w, h = doc['words'][k][:4]
-            out.setdefault(n, []).append({
-                't': it['kind'], 'x': round(max(0, x + 0.45 * h if icon else x - 0.7 * h)), 'y': round(y + h / 2),
-                'title': title(it), 'src': address(it['file']), 'script': None, 'added': True})
+            put(n, it, x + 0.45 * h if icon else x - 0.7 * h, y + h / 2)
+    for n, words in (small or {}).items():
+        heights = sorted(w[3] for w in (docs.get(n) or {}).get('words', []) if w[3] > 0)
+        usual = heights[len(heights) // 2] if heights else 0
+        seen = set()
+        for text, x, y, w, h in words:
+            t = label_of(text)
+            it = by_track.get(t)
+            if not it or t in in_text or t in seen or str(n) in (it.get('skip') or ()) or (usual and h > 0.8 * usual):
+                continue
+            seen.add(t)
+            put(n, it, x - 0.7 * h, y + h / 2)
     return out, [it for it in items if it['file'] not in placed]
 
 

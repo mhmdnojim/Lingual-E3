@@ -1,10 +1,12 @@
-import { cjkEdge } from './segment.js';
 // Model of one page's OCR text: words with boxes, grouped into sentences,
 // clauses and blocks (see web/tools/segment_text.py for the file format).
 // A word with width and height 0 has no place on the page image (e.g. text added by hand).
 
 const X = 0, Y = 1, W = 2, H = 3, T = 4, LINE = 5, SPACE = 6;
 const hasBox = (w) => w[W] > 0 || w[H] > 0;
+// A Chinese (Japanese, Korean) character or its punctuation, as in segment.js (this file imports nothing: it is also loaded alone).
+const CJK_EDGE = /[぀-ヿ㐀-䶿一-鿿豈-﫿가-힯（《〈「『【。，、；：！？）》〉」』】]/u;
+const cjkEdge = (ch) => !!ch && CJK_EDGE.test(ch);
 
 /**
  * The width a word really takes on the page. A text layer (or OCR) sometimes gives a word a box far wider than its

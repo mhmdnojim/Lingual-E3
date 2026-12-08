@@ -1346,6 +1346,7 @@ class App {
     $$('.panel [role=tab]').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === name)));
     $$('.panel .tab-body').forEach((b) => { b.hidden = b.dataset.tab !== name; });
     this.recordings?.setCoverageVisible(name === 'audio');
+    if (name === 'listen' && this.audio && !this.audio.open) this.audio.renderHead(null); // (the list of this book's recordings)
   }
 
   setPanelOpen(open) {

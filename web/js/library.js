@@ -1443,11 +1443,15 @@ export class Library {
   /** readerPage: the page open in the reader (its number in the book): the window opens on it, and when it is
    *  closed the reader goes to the page the window was on. */
   async editLayouts(book, options = book.importOptions || {}, n, { returnToReader = false, readerPage = null } = {}) {
+    // The steps of making a book are for a new one (or the one being made in them): a finished book's
+    // page layouts open alone.
+    const steps = book.status !== 'ready' || (this.wiz?.open && this.wiz.ctx?.book?.id === book.id);
+    const put = (node) => { if (steps) this.wizardAt(1, node, `Page layouts: ${book.title}`); else step(`Page layouts: ${book.title}`, node); };
     const bar = el('div', { class: 'rec-progress offline-progress busy' }, el('div'));
     const loading = el('div', { class: 'lib-form' }, el('h3', { class: 'lib-progress-title' }, book.title), bar,
       el('p', { class: 'hint' }, 'Preparing the page images and paragraph editor…'));
-    this.wizardAt(1, loading, `Page layouts: ${book.title}`);
-    this.wizardBook(book, options);
+    put(loading);
+    if (steps) this.wizardBook(book, options);
     let info;
     try { info = await api('GET', `/api/books/${book.id}/designs`); }
     catch (err) {
@@ -1472,7 +1476,7 @@ export class Library {
     }
     let layoutNode = null, sentencesChanged = false;
     // The steps are one panel: when the book is made, "Next" slides on to its audio and video (not for the reader's own editing).
-    const wizardFlow = !returnToReader;
+    const wizardFlow = !returnToReader && steps;
     layoutNode = designEditor({
       finishLabel: () => (wizardFlow ? 'Next: audio & video' : 'Finished: go to the app'),
       onFinished: () => {
@@ -1526,6 +1530,7 @@ export class Library {
       onSave: async (designs, pageAreas, reportProgress, pages = null) => {
         await api('PUT', `/api/books/${book.id}/designs`, { designs, pageAreas });
         if (pages && book.status === 'ready') await this.makePages(book, pages, reportProgress);
+        else if (!steps) await this.makeAll(book, options, n, { stayInLayouts: true, reportProgress });
         else {
           // The first making of the book: its own step of the panel, with its progress; then on to the next one.
           const build = this.wizardBuild(book);
@@ -1537,7 +1542,7 @@ export class Library {
         return true;
       },
     });
-    this.wizardAt(1, layoutNode, `Page layouts: ${book.title}`);
+    if (loading.isConnected) put(layoutNode); // (closed meanwhile: not opened again)
   }
 
   async designs(book, _sample, questions, n, { returnToReader = false } = {}) {
@@ -1778,6 +1783,7 @@ export class Library {
       place.node,
       el('label', { class: 'field' }, el('span', {}, 'About this book (optional)'), about),
       b.status === 'ready' ? this.mediaBox(b) : null,
+      b.status === 'ready' && b.kind === 'pdf' ? this.betterPdfBox(b) : null,
       el('label', { class: 'check share-toggle' }, pub, el('b', {}, ' Share with everyone'), ' — it appears in the public library'),
       share,
       b.hidden ? el('p', { class: 'form-msg' }, 'An admin has hidden this book after a report. Only you can see it.') : null,
@@ -1810,6 +1816,55 @@ export class Library {
       this.changed(b.id);
     });
     if (into) into(form); else openDialog(`Settings: ${b.title}`, form);
+  }
+
+  /**
+   * A finished book's PDF replaced by a better copy of the same book (a clearer scan, the same pages):
+   * only the pictures of its pages are drawn again, as big as before — its text and corrections, play
+   * buttons, scripts, layouts and the pictures replaced stay as they are (server: library.replace_pdf).
+   */
+  betterPdfBox(b) {
+    const input = el('input', { type: 'file', accept: 'application/pdf,.pdf', hidden: true });
+    const bar = el('div', { class: 'rec-progress', hidden: true }, el('div'));
+    const say = el('p', { class: 'hint', 'aria-live': 'polite' },
+      'Have a clearer copy of the same PDF? Put it in place of this one: only the pictures of the pages change. '
+      + 'The text and your corrections, the play buttons, the scripts and the page layouts stay as they are. It must have the same pages.');
+    const go = el('button', { class: 'btn better-pdf', type: 'button', onclick: () => input.click() }, 'Replace the PDF with a better copy…');
+    const at = (frac, text) => { bar.hidden = false; bar.firstChild.style.width = `${Math.round(frac * 100)}%`; say.textContent = text; };
+    input.addEventListener('change', async () => {
+      const file = input.files[0];
+      input.value = '';
+      if (!file) return;
+      if (!confirm(`Put “${file.name}” in place of the PDF of “${b.title}”?
+
+Every page’s picture is drawn again from it. Nothing else changes.`)) return;
+      go.disabled = true; say.classList.remove('form-msg');
+      try {
+        const d = await upload(`/api/books/${b.id}/source/better-pdf`, file, (x) => at(x, `Sending the PDF: ${Math.round(x * 100)}%`));
+        for (;;) {
+          await new Promise((r) => { setTimeout(r, 800); });
+          const j = await api('GET', `/api/books/${b.id}/job`);
+          const job = j.job || {};
+          if (job.state === 'error') throw new Error(job.error || 'The pages could not be drawn again.');
+          if (job.state === 'done') {
+            Object.assign(b, j.book || {});
+            const link = go.closest('form')?.querySelector('.pdf-download');
+            if (link && b.pdf) link.href = b.pdf;
+            break;
+          }
+          at(job.total ? job.done / job.total : 0, job.stage || 'Drawing the pages again…');
+        }
+        bar.hidden = true;
+        say.textContent = `Done: ${d.pages === 1 ? 'the page is' : `the ${d.pages} pages are`} drawn from the new PDF. Everything else is as it was.`;
+        this.app.forgetBook(b.id);
+        if (this.app.book?.id === b.id) this.app.reloadBook();
+        toast('The new PDF is in the book.');
+      } catch (err) {
+        bar.hidden = true; say.classList.add('form-msg'); say.textContent = err.message;
+      }
+      go.disabled = false;
+    });
+    return el('div', { class: 'media-box better-pdf-box' }, el('h4', {}, 'The PDF'), say, bar, el('div', { class: 'form-buttons' }, go), input);
   }
 
   /**
@@ -1935,7 +1990,22 @@ export class Library {
       if (Array.isArray(d.items)) items = d.items; else if (!d.files) items = [];
       canTranscribe = !!d.canTranscribe;
       renderScripts();
+      // The numbers printed too small for the pages' OCR (02-1 beside a loudspeaker): the pages read again bigger, then the buttons put again.
+      const scan = d.scan || {};
+      clearTimeout(scanPoll);
+      if (scan.state === 'working') {
+        const pct = Math.round((scan.done / Math.max(1, scan.total)) * 100);
+        state.append(el('br'), `Looking for their numbers printed small: reading the pages again, bigger (page ${scan.done} of ${scan.total}, ${pct}%). You can close this window: it goes on.`);
+        bar.hidden = false; bar.firstChild.style.width = `${pct}%`;
+        scanning = true;
+        scanPoll = setTimeout(() => { if (box_.isConnected) api('GET', `/api/books/${b.id}/tracks`).then(show).catch(() => {}); }, 2500);
+      } else if (scanning) { // (it is over: the buttons found are on the pages now)
+        scanning = false; bar.hidden = true;
+        if (scan.state === 'error') state.append(el('br'), 'The pages could not be read again.');
+        changed();
+      }
     };
+    let scanning = false, scanPoll = null;
     const transcribeSome = async (files) => {
       try { speechInfo = await api('GET', '/api/speech-ai'); drawEngine(); } catch { /* the server says it when it starts */ }
       const [, name, cost] = engineInfo();
@@ -1970,7 +2040,7 @@ To use another, press Cancel and choose it in “Written by”. You can pause or
       state.textContent = 'Putting their buttons on the pages…';
       try { show(await api('POST', `/api/books/${b.id}/tracks/place`)); } catch (err) { state.textContent = err.message; }
       if (failed.length) state.append(el('br'), `${failed.length} could not be added: ${failed.slice(0, 3).join('; ')}`);
-      bar.hidden = true;
+      bar.hidden = !scanning;
       buttons.forEach((x) => { x.disabled = false; });
       folder.value = files.value = '';
       changed();

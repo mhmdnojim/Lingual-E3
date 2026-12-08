@@ -27,6 +27,7 @@ Accounts (accounts.py) and the library (library.py: books made from a text, a PD
     DELETE /api/books/<id>/pictures/<id>   take a replaced picture back
     GET    /lib/<id>/book.pdf              the book's PDF, with the pictures replaced (its owner)
     GET    /api/books/<id>/tracks          its recordings (audio, video) added: how many, on their pages (tracks.py)
+    PUT    /api/books/<id>/source/better-pdf  a finished book's PDF replaced by a clearer copy (same pages): pictures drawn again, all else kept
     PUT    /api/books/<id>/tracks?name=    add one (the body: the file)   POST …/tracks/place: their buttons on the pages
     DELETE /api/books/<id>/tracks          take them all out
     POST   /api/books/<id>/buttons/<n>     a play button put by hand {file, x, y}   PUT {src, from: [x, y], x, y}: moved
@@ -1270,6 +1271,8 @@ class Handler(SimpleHTTPRequestHandler):
                 data = self.read_body(max(MAX_UPLOAD, (library.limits(u)['pdf_mb'] + 1) * 1024 * 1024), raw=True)
                 if data is None:
                     return None
+                if m.group(3) == 'better-pdf':  # (a finished book's PDF, clearer: its pages drawn again, all else kept)
+                    return self.send_json({'ok': True, 'pages': library.replace_pdf(b, u, data)})
                 library.save_source(b, u, m.group(3), data)
                 return self.send_json({'ok': True})
             if part == 'make' and method == 'POST':
@@ -1348,6 +1351,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(library.add_track(b, u, name, data))
             if part == 'tracks' and method == 'POST' and m.group(3) == 'place':
                 library.place_tracks(b)
+                library.scan_labels(library.get(b['id']))  # (numbers printed too small: their pages read again, then placed again)
                 return self.send_json(self.tracks_info(library.get(b['id'])))
             if part == 'tracks' and method == 'POST' and m.group(3) == 'transcribe-stop':  # (pause or cancel: these files, or all)
                 if not self.may_transcribe():
@@ -1909,6 +1913,7 @@ class Handler(SimpleHTTPRequestHandler):
         for item in info['items']:  # (each recording: how far its script is)
             item['transcript'] = states.get(item['file'], {'state': 'idle'})
         info['canTranscribe'] = self.may_transcribe()
+        info['scan'] = library.label_scan(b['id'])  # (the pages' small print being read again: how far)
         return info
 
     def disc_scripts(self, bid, start=False):

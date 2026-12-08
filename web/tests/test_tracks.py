@@ -47,6 +47,20 @@ class NumbersTest(unittest.TestCase):
         self.assertEqual([t for t, _, _ in tracks.marks(doc)], [(15, 4)])
         self.assertEqual([t for t, _, _ in tracks.marks(page('15-3'))], [(15, 3)])
 
+    def test_small_print_read_again(self):
+        # "02-1" read again bigger (ocr.small_print), as OCR may read its 0 (O); not words or one digit.
+        self.assertEqual([tracks.label_of(t) for t in ('02-1', 'O2-1', '(02-4)', '15—3', '»)02-1', '©02-3', 'oot', '2-', 'O-l', '1-2-3', 'Ab3-4', '02-1.')],
+                         [(2, 1), (2, 1), (2, 4), (15, 3), (2, 1), (2, 3), None, None, None, None, None, (2, 1)])
+        items = [{'file': f'{k}.mp3', 'name': f'HJC3-2A-02-{k}.mp3', 'kind': 'audio', 'track': [2, k]} for k in (1, 2, 3)]
+        docs = {'38': page('大 夫 你 怎 么 了', '02-3'), '39': page('病 人 拉 了')}  # (02-3 in the page's text: found there, as before)
+        small = {'38': [['02-1', 700, 300, 40, 12], ['02-3', 100, 150, 40, 12]],
+                 '39': [['02-2', 600, 200, 44, 13], ['12-1', 50, 50, 40, 30], ['02-1', 10, 10, 40, 29]]}
+        out, unplaced = tracks.buttons(items, docs, lambda f: f'/m/{f}', small)
+        self.assertEqual({n: [(a['title'], a['x'], a['y']) for a in b] for n, b in out.items()},
+                         {'38': [('Track 2.03', round(100 - 0.7 * 30), 165), ('Track 2.01', round(700 - 0.7 * 12), 306)],
+                          '39': [('Track 2.02', round(600 - 0.7 * 13), round(200 + 6.5))]})  # (as big as the words: a number in the text)
+        self.assertEqual(unplaced, [])
+
 
 class BookTest(unittest.TestCase):
     def setUp(self):
@@ -152,6 +166,40 @@ class BookTest(unittest.TestCase):
         # All taken out: those put by hand too; the old app's button stays.
         library.remove_tracks(library.get(self.bid))
         self.assertEqual((buttons(1), [a['title'] for a in buttons(2)]), ([], ['p.1']))
+
+    def test_small_print_scanned(self):
+        """A number printed too small for the page's OCR: the pages are read again bigger in the
+        background, once (kept for the page's picture as it is), then the buttons are placed again."""
+        from PIL import Image
+        Path(library.folder(self.bid, 'pages')).mkdir(parents=True)
+        for n in (1, 2):
+            Image.new('RGB', (160, 220), 'white').save(library.folder(self.bid, 'pages', f'{n}.webp'))
+        b = library.get(self.bid)
+        library.add_track(b, self.user, 'HJC3-2A-02-1.mp3', b'ID3 02-1')
+        self.assertEqual(library.place_tracks(b)['unplaced'], ['HJC3-2A-02-1.mp3'])
+        read = []
+
+        def small_print(png, language='eng'):
+            with Image.open(png) as im:
+                read.append(im.size)
+            return [{'t': '02-1', 'x': 400, 'y': 600, 'w': 60, 'h': 20}, {'t': 'Listen', 'x': 0, 'y': 0, 'w': 90, 'h': 30}] if len(read) == 2 else []
+        with mock.patch.object(library.ocr, 'engine', return_value='tesseract'), \
+                mock.patch.object(library.ocr, 'installed', return_value={'en': 'eng'}), \
+                mock.patch.object(library.ocr, 'small_print', side_effect=small_print):
+            state = library.scan_labels(library.get(self.bid))
+            self.assertIn(state['state'], ('working', 'done'))
+            for _ in range(100):
+                if library.label_scan(self.bid)['state'] != 'working':
+                    break
+                __import__('time').sleep(0.05)
+            self.assertEqual(library.label_scan(self.bid), {'state': 'done', 'done': 2, 'total': 2})
+            self.assertEqual(read, [(320, 440), (320, 440)], 'each page read once, twice as big')
+            info = library.tracks_info(library.get(self.bid))
+            self.assertEqual((info['placed'], info['unplaced']), (1, []))
+            spot = next(a for p in library.full(library.get(self.bid), self.user)['pages'] for a in p['a'] if a['title'] == 'Track 2.01')
+            self.assertEqual((spot['x'], spot['y']), (round(200 - 0.7 * 10), 305), 'beside its number, in the page’s pixels')
+            library.scan_labels(library.get(self.bid))  # (all read: not again)
+            self.assertEqual(len(read), 2)
 
 
 if __name__ == '__main__':

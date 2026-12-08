@@ -7,6 +7,12 @@ import { AUTO_NOTE, savedTranscript, speechButton, speechDialog, transcribeButto
 
 /** The id of a recording's script (its translations are saved under it): AU-… or VI-… of the disc;
  * of a recording added to a library book AU-<its file's sha256>. */
+const api = async (method, url, body) => {
+  const r = await fetch(url, body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `It did not work (${r.status}).`);
+  return d;
+};
 const scriptId = (asset) => (asset.script || asset.src || '').match(/([A-Z]{2}-[0-9a-f]+)(?:\.json|\/[^/]+)$/)?.[1]
   || (asset.src || '').match(/\/migration-media\/([0-9a-f]{64})\.\w+$/)?.[1]?.replace(/^/, 'AU-') || null;
 
@@ -699,6 +705,7 @@ export class AudioPlayer {
       head.innerHTML = 'Audio script<small>Click a headphones button on the page to play a recording. Its script appears here and follows the audio.</small>';
       head.append(el('div', { class: 'cue-transcript-tools' }, el('button', { class: 'btn small', type: 'button', onclick: () => speechDialog(this.app),
         title: 'Write down what is said in any audio or video file (ElevenLabs or this computer)' }, 'Transcribe a file…')));
+      this.appendAll(head, null);
     } else {
       const detected = cues?.some((cue) => cue.speaker) ? ' Speaker labels are automatic; a third detected voice is marked Explanation.' : '';
       const editHelp = asset && !asset.rec ? (this.transcript.editMode
@@ -775,8 +782,67 @@ export class AudioPlayer {
       }
       if (tools.length || cues?.length) head.append(el('div', { class: 'cue-transcript-tools' }, ...tools));
       if (this.transcribeStatus) head.append(this.transcribeStatus);
+      this.appendAll(head, asset);
       this.updateMergeControls();
     }
+  }
+
+  /** Every recording and video of the book, under the head of the Script tab: a click goes to its page and plays it.
+   *  Its owner also sees those added to it that are on no page yet: played here, or put on the page open now. */
+  appendAll(head, current) {
+    const book = this.app.book;
+    const all = (book?.pages || []).flatMap((p) => (p.a || []).filter((a) => a.t === 'audio' || a.t === 'video').map((a) => ({ n: p.n, a })));
+    const summary = el('summary');
+    const list = el('ul', {}, ...all.map(({ n, a }) => el('li', {}, el('button', { type: 'button', 'aria-current': current?.src === a.src ? 'true' : null,
+      onclick: () => this.openAt(book.id, n, a.src) }, el('span', {}, a.title.replace(/^(Listen to|Play) /, '')), el('span', {}, `p. ${n}`)))));
+    const box = el('details', { class: 'cue-all', open: !current }, summary, list);
+    const count = (loose = 0) => {
+      summary.textContent = `All audio and video of this book (${all.length + loose})`;
+      if (all.length + loose && !box.isConnected && head.isConnected) head.append(box);
+    };
+    count();
+    if (!book?.canEdit || !/^L[0-9a-f]{10}$/.test(book.id)) return;
+    api('GET', `/api/books/${book.id}/tracks`).then((d) => {
+      const on = new Set(all.map(({ a }) => a.src));
+      const loose = (d.items || []).filter((it) => !on.has(`/lib/${book.id}/migration-media/${it.file}`));
+      if (!loose.length || this.app.book !== book) return;
+      this.loose ??= new Map(); // (one asset for each: a second click pauses it)
+      list.append(...loose.map((it) => {
+        const src = `/lib/${book.id}/migration-media/${it.file}`;
+        if (!this.loose.has(src)) this.loose.set(src, { t: it.kind, src, title: it.title, script: null });
+        const a = this.loose.get(src);
+        return el('li', { class: 'cue-all-loose' },
+          el('button', { type: 'button', 'aria-current': current?.src === src ? 'true' : null, title: 'Play it (its number was not found on a page)',
+            onclick: () => this.app.hotspot({ book }, a) }, el('span', {}, it.title), el('span', {}, 'no page')),
+          el('button', { type: 'button', class: 'cue-all-put', title: 'Put its play button on the page open now (move it later: Correct text → Play buttons)',
+            onclick: (e) => this.putOnPage(book, it, e.currentTarget) }, 'Put it on this page'));
+      }));
+      count(loose.length);
+    }).catch(() => {});
+  }
+
+  /** A recording on no page: its play button put at the top right of the page open now. */
+  async putOnPage(book, it, button) {
+    const page = book.pages[this.app.idx];
+    if (!page) return;
+    button.disabled = true;
+    try {
+      await api('POST', `/api/books/${book.id}/buttons/${page.n}`, { file: it.file, x: page.w * 0.9, y: page.h * 0.06 });
+      await this.app.reloadBook();
+      toast(`Its play button is at the top right of page ${page.n}. To move it: Correct text → Play buttons.`, 6000);
+    } catch (err) { toast(err.message); button.disabled = false; }
+  }
+
+  /** Go to page n and play the recording there; one with no script yet is transcribed. */
+  async openAt(bookId, n, src) {
+    await this.app.go(bookId, n);
+    await this.app.pageReady;
+    const view = this.app.views.find((v) => String(v.page.n) === String(n));
+    const a = view?.page.a?.find((item) => item.src === src);
+    if (!a) return;
+    if (a.t !== 'audio') { this.app.hotspot(view, a); return; }
+    if (this.asset !== a || !this.open) await this.play(a, { book: view.book.slug, language: view.book.language || 'en' });
+    if (this.asset === a && !this.transcript.cues?.length && $('#cue-head .transcribe-btn:not(:disabled)')) this.transcribe(a, view.book.slug);
   }
 
   async deleteTranscript(asset, book) {

@@ -199,6 +199,25 @@ def _tesseract(png, language='eng'):
     return {'w': size[0], 'h': size[1], 'angle': 0, 'lines': [{'words': ws} for _, ws in sorted(lines.items())]}
 
 
+def small_print(png, language='eng', timeout=300):
+    """The words Tesseract finds anywhere on a picture, also small ones far from the lines of text
+    (--psm 11: sparse text), in one thread (it runs beside the server's other work): [{'t', 'x', 'y',
+    'w', 'h'}] in its pixels. [] without Tesseract or its language."""
+    if engine() != 'tesseract':
+        return []
+    r = subprocess.run(['tesseract', png, 'stdout', '-l', language, '--psm', '11', 'tsv'], capture_output=True, timeout=timeout,
+                       env={**os.environ, 'OMP_THREAD_LIMIT': '1'})
+    if r.returncode:
+        return []
+    rows = r.stdout.decode('utf-8', 'replace').lstrip('﻿').splitlines()
+    start = next((i for i, line in enumerate(rows) if line.startswith('level\t')), None)
+    if start is None:
+        return []
+    return [{'t': row['text'].strip(), 'x': int(row['left']), 'y': int(row['top']), 'w': int(row['width']), 'h': int(row['height'])}
+            for row in csv.DictReader(io.StringIO('\n'.join(rows[start:])), delimiter='\t', quoting=csv.QUOTE_NONE)
+            if row.get('level') == '5' and (row.get('text') or '').strip() and float(row.get('conf') or -1) >= 0]
+
+
 def _windows(pngs, language='en-US'):
     # Reuse a private work folder. Windows can keep OCR image handles open after the subprocess
     # exits, which makes TemporaryDirectory cleanup fail in sandboxed installs.

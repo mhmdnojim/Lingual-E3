@@ -696,6 +696,17 @@ function freshSentences(doc, kept, deleted) {
     }));
 }
 
+/** Lines of text read in a box (by the AI): a sentence each, its words placed in its band of the box. */
+const linesToSentences = (lines, rect) => lines.map((line, k) => {
+  const toks = tokenize(line), chars = toks.reduce((n, w) => n + Math.max(1, w.t.length), 0), h = rect.h / lines.length;
+  let x = rect.x;
+  return toks.map((w) => {
+    const width = (rect.w * Math.max(1, w.t.length)) / chars, word = { t: w.t, box: [x, rect.y + k * h, width, h], line: k, sp: w.sp };
+    x += width;
+    return word;
+  });
+}).filter((s) => s.length);
+
 const inOrder = (list) => [...list].sort((p, q) => p.bi - q.bi || p.si - q.si);
 /** Is the middle of a word inside a box drawn on the page? */
 const inRect = (w, r) => !!w.box && w.box[0] + w.box[2] / 2 >= r.x && w.box[0] + w.box[2] / 2 <= r.x + r.w
@@ -905,7 +916,7 @@ export class TextEditor {
     $('#edit-actions').hidden = true;
     $('#edit-done').innerHTML = `${icon('check')}Done`;
     $('#edit-done').title = 'Finish correcting (E)';
-    this.app.views.forEach((v) => { v.showActive(null); v.showOutlines([]); v.showFrame(null); v.showAreas([]); v.showFound([]); });
+    this.app.views.forEach((v) => { v.stopMarking(); v.showActive(null); v.showOutlines([]); v.showFrame(null); v.showAreas([]); v.showFound([]); });
     this.app.applyMode();
     this.app.renderPanelText();
     if (keep && this.app.views.includes(keep.view)) this.app.setFocus(keep.view, keep.unit, false);
@@ -1858,6 +1869,79 @@ export class TextEditor {
   }
 
   /**
+   * Correcting with a mouse: reading an area is on by itself. Drag a box on the page: it is read at once and goes
+   * to its place among the sentences (quickRead). A click without dragging selects the sentence there, and the
+   * selected sentence's frame is still dragged. Off while another tool is at work. (A finger scrolls the page
+   * instead: there "Re-read text by area" is pressed first.)
+   */
+  quickDraw() {
+    const free = this.active && window.matchMedia?.('(pointer: fine)').matches && this.status !== 'reading'
+      && !(this.ordering || this.readingAreas || this.boxing || this.marking || this.ocrPreview || this.pageRead || this.splitting
+        || this.adding || this.playButtons || this.moveByClick || this.mergeSequence);
+    for (const view of this.app.views) {
+      const mine = view.markLayer?.classList.contains('quick');
+      if (!free || !view.text) { if (mine) view.stopMarking(); continue; }
+      if (view.markLayer) continue; // (on already, or another tool's)
+      view.startMarking((rect, point, e) => {
+        if (rect) { this.quickRead(view, rect); return; }
+        const w = view.doc.words.findIndex((word) => { const box = boxOf(word); return box && point.x >= box[0] && point.x <= box[0] + box[2] && point.y >= box[1] && point.y <= box[1] + box[3]; });
+        if (w >= 0) this.selectAtWord(view, w, e);
+        this.quickDraw();
+      });
+      view.markLayer.classList.add('quick');
+    }
+  }
+
+  /**
+   * Read a box drawn on the page and put what is there in its place, at once (Undo takes it back): with OCR;
+   * nothing found, with the AI (when the account may use it); still nothing, the sentence is typed by hand.
+   */
+  async quickRead(view, rect) {
+    this.commitText();
+    const snapshot = docJSON(view.doc || { words: [], sent: [], clause: [], blocks: [] });
+    const { lang, reads, first } = this.areaLanguages(view.book);
+    const read = reads.some(([v]) => v === this.areaRead) ? this.areaRead : first;
+    const ask = this.areaAsk = {};
+    this.readingNote = '';
+    this.setStatus('reading');
+    this.render();
+    view.showAreas([rect], this.areaNumbers(view, [rect]));
+    const post = async (url, body) => {
+      const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'The area could not be read.');
+      return d;
+    };
+    let blocks = [], doc = { words: [], sent: [], clause: [], blocks: [] }, by = 'OCR', why = '';
+    try {
+      doc = await post(`/api/ocr-region/${view.book.slug}/${view.page.path}`, { ...rect, language: lang, read });
+      blocks = toModel(doc);
+    } catch (err) { why = err.message; }
+    if (!blocks.length) {
+      try {
+        const info = await fetch('/api/layout-ai').then((r) => r.json());
+        if (info?.ready && info.can) {
+          toast('OCR found no text there: the AI is reading it…');
+          const d = await post(`/api/ai-read/${view.book.slug}/${view.page.path}`, { ...rect, language: lang });
+          if (d.lines?.length) { blocks = [linesToSentences(d.lines, rect)]; by = 'the AI'; }
+        }
+      } catch (err) { why = err.message; }
+    }
+    if (ask !== this.areaAsk || !this.active) return;
+    view.showAreas([]);
+    this.setStatus('');
+    if (docJSON(view.doc || { words: [], sent: [], clause: [], blocks: [] }) !== snapshot) { this.render(); return; } // (the page was changed meanwhile)
+    if (!blocks.length) { // (by hand: the review of this area, with a box to type in)
+      this.ocrPreview = { sel: { view, bi: -1, si: -1 }, view, areas: [{ rect, doc, there: 0 }], read, reads };
+      this.render();
+      toast(`${why || 'No text could be read there.'} Type it yourself (or draw a wider box).`, 6000);
+      return;
+    }
+    this.run('replaceArea', { rect, blocks, keep: false }, { view, bi: 0, si: 0 });
+    if (this.sel?.view === view) toast(`Read by ${by}: it is sentence ${this.flatIndex(this.sel) + 1}.${by === 'OCR' ? '' : ' Check it.'} Undo takes it back.`);
+  }
+
+  /**
    * The number each area drawn to read would have in the page: by its place among the sentences
    * there (top to bottom, then left to right), not 1, 2, 3 in the order drawn.
    */
@@ -2334,6 +2418,7 @@ export class TextEditor {
       });
     }
     this.showFound();
+    this.quickDraw();
   }
 
   /** A review of read text is open: the side panel is made wider (and the editing buttons fold) for the text; back after. */

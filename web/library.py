@@ -671,6 +671,120 @@ def start_pages(b, pages):
     return wanted
 
 
+def replace_pdf(b, user, data):
+    """A better copy of the same PDF (the same pages, a clearer scan): kept, and every page's picture
+    drawn again from it in the background, as big as before, so that all that was made on the pages
+    stays where it is — their text and its corrections, the play buttons, the scripts, the layouts,
+    the pictures replaced (put again in the new one). The page count must be the same, each page of
+    about the same shape. How many pages are drawn again."""
+    bid = b['id']
+    if b['kind'] != 'pdf' or b['status'] != 'ready':
+        raise LibraryError('Only the PDF of a finished book can be replaced.')
+    if not data.startswith(b'%PDF'):
+        raise LibraryError('This is not a PDF file.')
+    most = limits(user)['pdf_mb']
+    if len(data) > most * 2 ** 20:
+        raise LibraryError(f'The PDF is too big (at most {most} MB).')
+    old = folder(bid, 'source', 'book.pdf')
+    if not user['admin'] and _used_bytes(b['owner']) + len(data) - os.path.getsize(old) > LIMITS['user_mb'] * 2 ** 20:
+        raise LibraryError(f"Your library is full ({LIMITS['user_mb']} MB). Delete a book first.")
+    with _jobs_lock:
+        if (_jobs.get(bid) or {}).get('state') in ('waiting', 'working'):
+            raise LibraryError('The pages of this book are being made. Wait until it is done.')
+    chosen, total = _selection(b, _options(b))
+    meta = _pages(b)
+    if len(meta) != len(chosen):
+        raise LibraryError('The pages chosen for this book changed: make the whole book again.')
+    new = folder(bid, 'source', 'book.next.pdf')
+    with open(new, 'wb') as f:
+        f.write(data)
+    import pypdfium2 as pdfium
+    try:
+        with _pdfium_lock:
+            try:
+                pdf = pdfium.PdfDocument(new)
+            except Exception:
+                raise LibraryError('The PDF could not be opened (damaged, or protected with a password).')
+            try:
+                if len(pdf) != total:
+                    raise LibraryError(f'The new PDF has {len(pdf)} pages; the book’s has {total}. '
+                                       'It must be the same book, with the same pages.')
+                other = []
+                for k, (i, m) in enumerate(zip(chosen, meta), 1):
+                    wpt, hpt = pdf[i].get_size()
+                    if abs((wpt / hpt) / (m['w'] / m['h']) - 1) > 0.03:
+                        other.append(str(k))
+            finally:
+                pdf.close()
+        if other:
+            raise LibraryError(f"Page {', '.join(other[:5])}{' …' if len(other) > 5 else ''} of the new PDF "
+                               'has another shape: it must be the same book, with the same pages.')
+    except Exception:
+        os.remove(new)
+        raise
+    with _jobs_lock:
+        _jobs[bid] = {'state': 'waiting', 'done': 0, 'total': len(meta), 'stage': 'Waiting…'}
+    _queue_up(('pdf', bid))
+    return len(meta)
+
+
+def _replace_pdf(bid):
+    """The pages' pictures drawn again from the new PDF (replace_pdf), then put in place of the old ones."""
+    b = get(bid)
+    new = folder(bid, 'source', 'book.next.pdf')
+    try:
+        if not b or b['status'] != 'ready':
+            raise LibraryError('The book is not ready.')
+        _set_job(bid, state='working', stage='Starting…')
+        chosen, _ = _selection(b, _options(b))
+        meta = _pages(b)
+        build = folder(bid, 'build-pdf')
+        shutil.rmtree(build, ignore_errors=True)
+        os.makedirs(build)
+        import pypdfium2 as pdfium
+        with _pdfium_lock:
+            pdf = pdfium.PdfDocument(new)
+            try:
+                for k, (i, m) in enumerate(zip(chosen, meta), 1):
+                    _set_job(bid, stage=f'Drawing page {k} of {len(meta)} from the new PDF', done=k - 1, total=len(meta))
+                    page = pdf[i]
+                    w, h = int(m['w']), int(m['h'])
+                    img = page.render(scale=w / page.get_size()[0]).to_pil().convert('RGB')
+                    if img.size != (w, h):  # (as big as before: what is on the page keeps its place)
+                        img = img.resize((w, h), Image.Resampling.LANCZOS)
+                    img.save(os.path.join(build, f'{k}.webp'), 'WEBP', quality=80, method=4)
+            finally:
+                pdf.close()
+        _set_job(bid, stage='Putting the new pages in place…', done=len(meta), total=len(meta))
+        items = _pictures(bid)
+        pictured = {str(r['n']) for r in items}
+        for k in range(1, len(meta) + 1):
+            made = os.path.join(build, f'{k}.webp')
+            if str(k) in pictured:  # (the page as it is now, without the pictures replaced: they are put in it again)
+                os.replace(made, folder(bid, 'pictures', f'page-{k}.webp'))
+                continue
+            with Image.open(made) as img:
+                th = img.copy()
+            th.thumbnail((240, 2000))
+            th.save(os.path.join(build, 'thumb.webp'), 'WEBP', quality=75)
+            os.replace(made, folder(bid, 'pages', f'{k}.webp'))
+            os.replace(os.path.join(build, 'thumb.webp'), folder(bid, 'thumbs', f'{k}.webp'))
+        os.replace(new, folder(bid, 'source', 'book.original.pdf' if items else 'book.pdf'))
+        if items:
+            _apply_pictures(b, items, sorted(pictured, key=int))
+        for name in os.listdir(folder(bid, 'designs')) if os.path.isdir(folder(bid, 'designs')) else []:
+            if name.endswith('.webp'):  # (the pages drawn small for the layout window: drawn again from the new PDF)
+                os.remove(folder(bid, 'designs', name))
+        shutil.rmtree(build, ignore_errors=True)
+        _new_addresses(bid)
+        _book_bytes(bid)
+        _set_job(bid, state='done', stage='Ready', done=len(meta), total=len(meta))
+    finally:
+        if os.path.isfile(new):
+            os.remove(new)
+        shutil.rmtree(folder(bid, 'build-pdf'), ignore_errors=True)
+
+
 def sample_size(n):
     """How many pages a sample of a book of n pages has: 1 of a very short one … 5 of a long one."""
     return 1 if n <= 2 else 2 if n <= 5 else 3 if n <= 15 else 4 if n <= 40 else 5
@@ -1088,13 +1202,13 @@ def _work():
     while True:
         what, bid, *args = _queue.get()
         try:
-            ({'make': _make, 'sample': _make_sample, 'layouts': _prepare_layouts, 'pages': _make_pages}[what])(bid, *args)
+            ({'make': _make, 'sample': _make_sample, 'layouts': _prepare_layouts, 'pages': _make_pages, 'pdf': _replace_pdf}[what])(bid, *args)
         except Exception as e:  # tell the owner instead of failing silently
             msg = str(e) if isinstance(e, (LibraryError, ocr.OcrError)) else f'Something went wrong ({e.__class__.__name__}: {e}).'
             if what == 'make':
                 db.run("UPDATE books SET status = 'error', error = ?, updated = ? WHERE id = ?", (msg[:400], int(time.time()), bid))
                 _set_job(bid, state='error', error=msg)
-            elif what == 'pages':  # (the book stays as it was: ready)
+            elif what in ('pages', 'pdf'):  # (the book stays as it was: ready)
                 _set_job(bid, state='error', error=msg)
             else:
                 _set_sample(bid, state='error', error=msg)
@@ -2627,11 +2741,12 @@ def _save_assets(bid, d, buttons=None, drop=('added',)):
 
 def place_tracks(b):
     """A play button for each recording on every page where its number is printed; as the pages'
-    text is now (also corrected). Returns tracks_info."""
+    text is now (also corrected), and their small print read again bigger (scan_labels). Returns tracks_info."""
     bid = b['id']
     items = tracks.load(folder(bid))
     docs = {str(p['n']): d for p in _pages(b) if (d := text_doc(bid, p['n']))}
-    buttons, unplaced = tracks.buttons(items, docs, lambda f: _media_address(bid, f))
+    small = {str(p['n']): words for p in _pages(b) if (words := _small_print(bid, p['n']))}
+    buttons, unplaced = tracks.buttons(items, docs, lambda f: _media_address(bid, f), small)
     _save_assets(bid, _assets(bid), buttons)
     by_hand = {a.get('src') for spots in _assets(bid)['pages'].values() for a in spots if a.get('manual')}
     left = {it['file'] for it in unplaced if _media_address(bid, it['file']) not in by_hand}
@@ -2640,6 +2755,94 @@ def place_tracks(b):
     tracks.save(folder(bid), items)
     _book_bytes(bid)
     return tracks_info(get(bid))
+
+
+# The numbers of the recordings printed small beside a loudspeaker ("02-1", in the Chinese books): too
+# small for the OCR of the whole page, which reads them wrongly or not at all. Each page's picture is
+# read again twice as big (ocr.small_print), once, in the background; what may be a number is kept in
+# track-labels/<n>.json (for the picture as it is: a page made again is read again).
+LABEL_SCALE = 2
+_label_scans = {}  # book id: {'state': 'working' | 'done' | 'error', 'done', 'total'}
+_label_lock = threading.Lock()
+
+
+def _small_print(bid, n):
+    """Page n's small print read again ([[text, x, y, w, h]] in the page's pixels), or None: not read yet."""
+    try:
+        stamp = int(os.path.getmtime(folder(bid, 'pages', f'{n}.webp')))
+        with open(folder(bid, 'track-labels', f'{n}.json'), encoding='utf-8') as f:
+            d = json.load(f)
+        return d['words'] if d.get('v') == stamp else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _read_small_print(bid, n):
+    pic = folder(bid, 'pages', f'{n}.webp')
+    stamp = int(os.path.getmtime(pic))
+    os.makedirs(folder(bid, 'track-labels'), exist_ok=True)
+    png = folder(bid, 'track-labels', f'{n}.{secrets.token_hex(4)}.png')
+    try:
+        with Image.open(pic) as img:
+            img.convert('L').resize((img.width * LABEL_SCALE, img.height * LABEL_SCALE), Image.Resampling.LANCZOS).save(png)
+        words = ocr.small_print(png)
+    finally:
+        if os.path.isfile(png):
+            os.remove(png)
+    s = LABEL_SCALE
+    found = [[w['t'], round(w['x'] / s), round(w['y'] / s), round(w['w'] / s), round(w['h'] / s)]
+             for w in words if tracks.label_of(w['t'])]
+    tmp = folder(bid, 'track-labels', f'{n}.json.tmp')
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'v': stamp, 'words': found}, f, ensure_ascii=False)
+    os.replace(tmp, folder(bid, 'track-labels', f'{n}.json'))
+
+
+def label_scan(bid):
+    """How far the pages' small print is read again: {'state': 'idle' | 'working' | 'done' | 'error', 'done', 'total'}."""
+    with _label_lock:
+        return dict(_label_scans.get(bid) or {'state': 'idle'})
+
+
+def scan_labels(b):
+    """A recording on no page, and pages whose small print is not read yet (with Tesseract): they
+    are read now, in the background; then the buttons are placed again. How far it is (label_scan)."""
+    bid = b['id']
+    if ocr.engine() != 'tesseract' or 'en' not in ocr.installed():
+        return label_scan(bid)
+    if not any(it.get('track') and not it.get('placed') for it in tracks.load(folder(bid))):
+        return label_scan(bid)
+    todo = [p['n'] for p in _pages(b) if os.path.isfile(folder(bid, 'pages', f"{p['n']}.webp")) and _small_print(bid, p['n']) is None]
+    with _label_lock:
+        if not todo or (_label_scans.get(bid) or {}).get('state') == 'working':
+            return dict(_label_scans.get(bid) or {'state': 'idle'})
+        _label_scans[bid] = {'state': 'working', 'done': 0, 'total': len(todo)}
+    threading.Thread(target=_scan_labels, args=(bid, todo), daemon=True).start()
+    return label_scan(bid)
+
+
+def _scan_labels(bid, todo):
+    import concurrent.futures
+
+    def one(n):
+        try:
+            _read_small_print(bid, n)
+        except Exception as e:  # (a page that cannot be read: the others are)
+            print(f'Small print of page {n} of {bid} not read: {e}', file=sys.stderr)
+        with _label_lock:
+            _label_scans[bid]['done'] += 1
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max(1, min(2, (os.cpu_count() or 2) - 1))) as pool:  # (each Tesseract in one thread: the server goes on serving)
+            list(pool.map(one, todo))
+        b = get(bid)
+        if b:
+            place_tracks(b)
+        with _label_lock:
+            _label_scans[bid]['state'] = 'done'
+    except Exception as e:
+        print(f'The small print of {bid} could not be read: {e}', file=sys.stderr)
+        with _label_lock:
+            _label_scans[bid]['state'] = 'error'
 
 
 def remove_tracks(b):
