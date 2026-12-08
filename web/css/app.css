@@ -1373,7 +1373,11 @@ svg.framed .handle[data-h="10"], svg.framed .handle[data-h="01"] { cursor: nesw-
 .layout-word:disabled { opacity: 0.6; cursor: default; }
 .layout-audio-steps { display: grid; gap: 12px; }
 .layout-audio-step { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
-.layout-audio-step h4 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 14px; }
+.layout-audio-step > summary { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; font-weight: 700; cursor: pointer; list-style: none; }
+.layout-audio-step > summary::-webkit-details-marker { display: none; }
+.layout-audio-step > summary::before { content: '▸'; color: var(--step, #2563eb); transition: transform .15s; }
+.layout-audio-step[open] > summary { margin-bottom: 8px; }
+.layout-audio-step[open] > summary::before { transform: rotate(90deg); }
 .layout-step-n { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--focus); color: #fff; font-size: 12px; }
 .layout-audio-step .media-box { margin: 0; padding: 0; border: 0; background: none; }
 .layout-audio-step .media-box > h4 { display: none; }
@@ -1908,19 +1912,28 @@ body { height: 100dvh; padding-left: env(safe-area-inset-left); padding-right: e
 
 /* ---- The Audio tab: three coloured steps, clear buttons ---- */
 .layout-audio-step { border-left: 5px solid var(--step, #2563eb); background: color-mix(in srgb, var(--step, #2563eb) 9%, transparent); }
-.layout-audio-step:nth-child(1) { --step: #2563eb; }
-.layout-audio-step:nth-child(2) { --step: #f59e0b; }
-.layout-audio-step:nth-child(3) { --step: #8b5cf6; }
+.layout-audio-step[data-step="files"] { --step: #2563eb; }
+.layout-audio-step[data-step="buttons"] { --step: #f59e0b; }
+.layout-audio-step[data-step="read"] { --step: #8b5cf6; }
 .layout-step-n { background: var(--step, #2563eb); }
-.layout-audio-step h4 { font-size: 15px; }
+/* (the Audio tab's tool at the top, in sight: Add play buttons…, then the files one after the other) */
+.layout-place-tool { flex: 1 0 100%; display: grid; gap: 6px; }
+.layout-place-tool > .layout-tool-action.primary, .layout-place-tool .form-buttons .layout-tool-action.primary { background: #f59e0b; border-color: #f59e0b; color: #1a1205; font-weight: 700; }
+.layout-place-tool.placing { padding: 8px; border: 2px solid #f59e0b; border-radius: 10px; background: color-mix(in srgb, #f59e0b 10%, transparent); }
+.layout-place-now { margin: 0; font-size: 14px; }
+.layout-place-files { list-style: none; margin: 0; padding: 0; max-height: 26vh; overflow: auto; display: grid; gap: 3px; }
+.layout-place-file { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; width: 100%; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 13px; text-align: start; cursor: pointer; }
+.layout-place-file small { color: var(--muted, #888); white-space: nowrap; }
+.layout-place-file:hover { background: var(--line); }
+.layout-place-file.current { border-color: #f59e0b; background: color-mix(in srgb, #f59e0b 22%, transparent); font-weight: 700; }
+svg.framed.big.placing-button, svg.framed.big.placing-button .frame { cursor: crosshair; }
 .layout-audio-step .btn { font-weight: 600; border-width: 1.5px; }
 .layout-audio-step .media-add-files, .layout-audio-step .media-add-files:hover { background: #2563eb; border-color: #2563eb; color: #fff; }
 .layout-audio-step .media-add-folder { border-color: #2563eb; color: #60a5fa; background: color-mix(in srgb, #2563eb 14%, transparent); }
-.layout-audio-step:nth-child(2) > .form-buttons .layout-tool-action { background: #f59e0b; border-color: #f59e0b; color: #1a1205; }
-.layout-audio-step:nth-child(2) .layout-button-row .layout-tool-action { background: color-mix(in srgb, #f59e0b 16%, transparent); border-color: #f59e0b; color: inherit; }
-.layout-audio-step:nth-child(2) .layout-button-row .layout-tool-action.danger { border-color: #ef4444; color: #f87171; background: transparent; }
-.layout-audio-step:nth-child(3) .layout-tool-action { background: #8b5cf6; border-color: #8b5cf6; color: #fff; }
-.layout-audio-step:nth-child(3) .layout-tool-action[aria-pressed="true"] { background: #6d28d9; outline: 2px solid #c4b5fd; }
+.layout-audio-step[data-step="buttons"] .layout-button-row .layout-tool-action { background: color-mix(in srgb, #f59e0b 16%, transparent); border-color: #f59e0b; color: inherit; }
+.layout-audio-step[data-step="buttons"] .layout-button-row .layout-tool-action.danger { border-color: #ef4444; color: #f87171; background: transparent; }
+.layout-audio-step[data-step="read"] .layout-tool-action { background: #8b5cf6; border-color: #8b5cf6; color: #fff; }
+.layout-audio-step[data-step="read"] .layout-tool-action[aria-pressed="true"] { background: #6d28d9; outline: 2px solid #c4b5fd; }
 .layout-audio-step .layout-button-row { padding: 8px 10px; border-radius: 8px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45); }
 .layout-audio-step .layout-button-row > span { color: var(--text); }
 
@@ -2120,6 +2133,8 @@ body.resizing-panel { user-select: none; cursor: col-resize; }
 .wizard-step.next { opacity: .65; }
 .wizard-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 .wizard-page .form-buttons { margin-top: 14px; }
+
+
 
 /* Permissions an admin switched off for the account (web/access.py): their buttons go */
 body.off-assistant #btn-assistant { display: none !important; }

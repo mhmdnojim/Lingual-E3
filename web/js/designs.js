@@ -200,6 +200,10 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   let activeToolTab = 'read';
   // Audio tab: playMode: a click on a sentence reads from it; audioPick: sentences chosen for a new audio ({ ids, anchor, host }).
   let playMode = false, audioPick = null;
+  // Audio tab: its parts opened or closed by the owner ({ buttons, files, read }: kept while the tab is drawn again);
+  // placeList: the files to put play buttons for, in the tool at the top (its scroll kept).
+  const audioOpen = {};
+  let placeList = null;
   const audioClick = () => activeToolTab === 'audio' && (playMode || audioPick) && !audioPick?.host && !areaReview && !mergeMode && !mergeAreaMode;
   let areaOrderCursor = null, focusSelectionPending = false, focusFromList = false; // (focusFromList: the row was clicked in the list: it stays under the pointer)
   let drag = null;
@@ -941,11 +945,31 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       if (at === n) status.textContent = error.message;
     } finally { loadingButtons = false; if (node?.isConnected) renderAll(); }
   }
-  function beginPlaceButton() {
-    buttonState = buttonState === 'placing' ? 'idle' : 'placing';
-    buttonTarget = null;
-    if (buttonState === 'placing') loadButtons(at);
-    status.textContent = buttonState === 'placing' ? 'Choose a recording below, then click its position on the page.' : '';
+  const fileName = (t) => t?.title || t?.name || 'the recording';
+  /** Play buttons put one file after the other: the first file without a button is chosen; a click on the page puts
+   *  its button there, and the next file is chosen (nextTarget) — until Finish, or the last file. */
+  async function beginPlaceButton() {
+    buttonState = 'placing'; buttonTarget = null;
+    stopSpeech(); playMode = false; audioPick = null;
+    renderAll();
+    await loadButtons(at);
+    if (buttonState !== 'placing' || !node?.isConnected) return;
+    buttonTarget = audioTracks.find((t) => !t.placed) || audioTracks[0] || null;
+    status.textContent = buttonTarget ? `Click on the page where the play button of ${fileName(buttonTarget)} goes. Then the next file is chosen.` : '';
+    renderAll();
+  }
+  function finishPlacing() {
+    buttonState = 'idle'; buttonTarget = null;
+    status.textContent = 'Done: the play buttons are saved.';
+    renderAll();
+  }
+  /** The file after the one chosen (said: what was done, told first); after the last one: finished. */
+  function nextTarget(said = '') {
+    const i = audioTracks.findIndex((t) => t.file === buttonTarget?.file);
+    const next = audioTracks[i + 1];
+    if (!next) { buttonState = 'idle'; buttonTarget = null; status.textContent = `${said}That was the last file.`; renderAll(); return; }
+    buttonTarget = next;
+    status.textContent = `${said}Now click where the play button of ${fileName(next)} goes (on another page: go to that page first).`;
     renderAll();
   }
   async function changeButton(method, button, pointOnPage = null) {
@@ -957,7 +981,12 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     try {
       const list = await onChangeButton(at, method, button, { x, y });
       audioButtons = list || [];
+      if (method === 'POST') { // (its file is on a page now: the other pages' lists of files are read again)
+        audioTracks.forEach((t) => { if (t.file === button.file) t.placed = true; });
+        for (const k of [...buttonCache.keys()]) if (k !== at) buttonCache.delete(k);
+      }
       buttonCache.set(at, { buttons: audioButtons, tracks: audioTracks, size: buttonSize });
+      if (method === 'POST' && buttonState === 'placing') { nextTarget(`▶ ${fileName(button)} is on page ${at}. `); return; }
       buttonState = 'idle'; buttonTarget = null;
       status.textContent = method === 'DELETE' ? 'Play button removed from this page.' : 'Play button saved on this page.';
     } catch (error) { status.textContent = error.message; }
@@ -1056,39 +1085,61 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
         }, 'wave', { primary: chosen.length > 0, disabled: !chosen.length }),
         chosen.length ? action('Clear my choice', () => { audioPick.ids = []; audioPick.anchor = null; status.textContent = ''; renderToolPanel(); drawFrames(); }, 'stop') : null));
   }
-  /** The Audio tab, in three clear steps: the files, the play buttons on this page, reading aloud. */
+  /** The tool at the top of the Audio tab (it stays in sight): Add play buttons…, then the files, the one chosen marked.
+   *  A click on the page puts its button there and chooses the next file. */
+  function placeTool() {
+    placeList = null;
+    if (buttonState !== 'placing') {
+      return el('div', { class: 'layout-place-tool' },
+        action('Add play buttons…', beginPlaceButton, 'plus', { primary: true, disabled: !onLoadButtons || !onChangeButton,
+          title: 'Choose a file, click on the page where its play button goes; then the next file is chosen' }));
+    }
+    const current = audioTracks.find((t) => t.file === buttonTarget?.file);
+    const say = current ? ['Click on the page where ', el('b', {}, `▶ ${fileName(current)}`), ' goes.']
+      : [loadingButtons ? 'Loading the files…' : audioTracks.length ? 'Choose a file.' : 'There is no audio or video in this book yet: add files below (The book’s audio and video).'];
+    if (audioTracks.length) {
+      placeList = el('ul', { class: 'layout-place-files', 'aria-label': 'The files: the one chosen gets the next play button' }, ...audioTracks.map((t) => {
+        const on = t.file === current?.file;
+        return el('li', {}, el('button', { type: 'button', class: `layout-place-file${on ? ' current' : ''}`, 'aria-current': on ? 'true' : null,
+          onclick: () => { buttonTarget = t; status.textContent = `Now click on the page where the play button of ${fileName(t)} goes.`; renderToolPanel(); } },
+        el('span', {}, fileName(t)), el('small', {}, t.placed ? '✓ on a page' : 'no page yet')));
+      }));
+    }
+    return el('div', { class: 'layout-place-tool placing' },
+      el('p', { class: 'layout-place-now', 'aria-live': 'polite' }, ...say),
+      placeList || '',
+      el('div', { class: 'form-buttons' },
+        action('Skip this file', () => nextTarget(), 'right', { disabled: !current, title: 'Choose the next file without putting a button for this one' }),
+        action('Finish', finishPlacing, 'check', { primary: true, title: 'Stop adding play buttons' })));
+  }
+  /** The Audio tab below its tool: its parts, each opened or closed (the play buttons of this page, the book's files and
+   *  their scripts, reading aloud). */
   function audioPanel() {
-    const step = (n, title, ...body) => el('section', { class: 'layout-audio-step' },
-      el('h4', {}, el('span', { class: 'layout-step-n' }, String(n)), title), ...body);
+    const part = (key, title, open, ...body) => {
+      if (audioOpen[key] == null && !loadingButtons) audioOpen[key] = open; // (opened or closed as it was first shown: files added do not close it)
+      const d = el('details', { class: 'layout-audio-step', dataset: { step: key }, open: audioOpen[key] ?? open },
+        el('summary', {}, title), ...body);
+      d.addEventListener('toggle', () => { audioOpen[key] = d.open; });
+      return d;
+    };
     const rows = audioButtons.map((b) => el('div', { class: 'layout-button-row' },
       el('span', {}, `${b.title || b.name || 'Recording'}${b.t === 'video' ? ' (video)' : ''}`),
       action(preview?.button === b ? 'Stop' : b.t === 'video' ? 'Watch' : 'Listen', () => togglePreview(b), preview?.button === b ? 'stop' : 'play'),
       action('Move', () => { buttonTarget = b; buttonState = 'moving'; status.textContent = 'Click the new position on the page for this play button.'; renderAll(); }, 'grip'),
       action('Remove', () => removeAudioButton(b), 'trash', { danger: true })));
-    let placing = null;
-    if (buttonState === 'placing') {
-      if (audioTracks.length) {
-        const track = el('select', { class: 'select', 'aria-label': 'Choose a saved recording' }, ...audioTracks.map((t) => el('option', { value: t.file }, `${t.title || t.name}${t.placed ? '' : ' (no button yet)'}`)));
-        placing = el('div', { class: 'layout-place-box' }, el('label', { class: 'field' }, el('span', {}, 'Which file?'), track),
-          el('button', { class: 'btn small primary', type: 'button', onclick: () => { buttonTarget = audioTracks.find((t) => t.file === track.value); status.textContent = 'Now click on the page where its play button should be.'; } }, 'Then click on the page…'));
-      } else if (!loadingButtons) placing = el('p', { class: 'hint' }, 'There is no audio or video in this book yet. Add files in step 1 first.');
-    }
     return el('div', { class: 'layout-audio-steps' },
-      step(1, 'Add the book’s audio and video',
-        el('p', { class: 'hint' }, 'Choose files, or a whole folder (for example the Student’s Book CD). A play button goes by itself where each file’s number is printed on the pages.'),
-        media() || ''),
-      step(2, `Play buttons on page ${at}`,
+      part('buttons', `Play buttons on page ${at}${audioButtons.length ? ` (${audioButtons.length})` : ''}`, true,
         loadingButtons ? el('p', { class: 'hint' }, 'Loading…') : '',
         rows.length ? el('div', { class: 'layout-button-list' }, ...rows) : el('p', { class: 'hint' }, loadingButtons ? '' : 'No play button on this page yet.'),
-        placing || '',
-        el('div', { class: 'form-buttons' },
-          action(buttonState === 'idle' ? 'Add a play button here…' : 'Cancel', () => { if (buttonState === 'idle') beginPlaceButton(); else { buttonState = 'idle'; buttonTarget = null; status.textContent = ''; renderAll(); } },
-            buttonState === 'idle' ? 'plus' : 'close', { disabled: !onLoadButtons || !onChangeButton, title: 'Choose a file, then click on the page where its play button belongs' })),
-        el('p', { class: 'hint' }, 'You can also drag a ▶ on the page to move it.')),
-      step(3, 'Read this page aloud',
+        el('p', { class: 'hint' }, 'Add more with “Add play buttons…” at the top. You can also drag a ▶ on the page to move it.')),
+      part('files', `The book’s audio and video${audioTracks.length ? ` (${audioTracks.length} files)` : ''}`, !loadingButtons && !audioTracks.length,
+        el('p', { class: 'hint' }, 'Choose files, or a whole folder (for example the Student’s Book CD). A play button goes by itself where each file’s number is printed on the pages. Their scripts are written here too.'),
+        media() || ''),
+      part('read', 'Read this page aloud', playMode || !!audioPick,
         el('div', { class: 'form-buttons' },
           action(playMode ? 'Play mode: on' : 'Play mode', () => {
             playMode = !playMode; audioPick = null;
+            if (playMode) { buttonState = 'idle'; buttonTarget = null; } // (a click on the page reads: no button is put)
             if (!playMode) stopSpeech();
             status.textContent = playMode ? 'Play mode: click a sentence on the page and it is read aloud, then the sentences after it. Click another sentence to jump there.' : '';
             if (playMode && !loaded.has(at) && !loading.has(at) && onPage) readPage(at, false);
@@ -1098,7 +1149,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
             title: 'Read the page from its first sentence in the order of the boxes' }) : null,
           onNewAudio ? action(audioPick ? 'Cancel new audio' : 'Make new audio (natural voice)…', () => {
             if (audioPick) { audioPick = null; status.textContent = ''; renderAll(); return; }
-            stopSpeech(); stopPreview(); playMode = false;
+            stopSpeech(); stopPreview(); playMode = false; buttonState = 'idle'; buttonTarget = null;
             audioPick = { ids: [], anchor: null, host: null };
             status.textContent = 'Click the first sentence on the page, then the last one: all between are chosen. Click a chosen sentence to take it out. Ctrl+click chooses just one.';
             if (!loaded.has(at) && !loading.has(at) && onPage) readPage(at, false);
@@ -1332,6 +1383,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       toolNote.textContent = 'A merge is shown at once and Undo takes it back. Apply (the red button) saves it in the book: only the changed page is made again. '
         + 'Sentences: click a sentence on the page, or tick it in the list; they are numbered 1, 2, 3 in the order you choose, and the first one keeps its place.';
     } else if (activeToolTab === 'audio') {
+      items.push(placeTool());
       toolNote.textContent = 'Audio and video are saved at once: you do not need to press Apply for them.';
     } else if (activeToolTab === 'pictures') {
       items.push(action(pictureMode ? 'Cancel picture selection' : 'Select a picture area', beginPicture, 'image', { pressed: pictureMode,
@@ -1381,7 +1433,15 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       toolNote.textContent = 'Edit the selected area’s text here. Use one line per paragraph; after saving, the book is rebuilt from these corrected words.';
     }
     const typing = document.activeElement === aiAsk; // (moved with the buttons: it keeps the cursor)
+    const keepFiles = toolActions.querySelector('.layout-place-files')?.scrollTop;
     toolActions.replaceChildren(...items);
+    if (placeList) { // (the files' list where it was; the one chosen in sight)
+      if (keepFiles != null) placeList.scrollTop = keepFiles;
+      const on = placeList.querySelector('.current');
+      if (on && (on.offsetTop < placeList.scrollTop || on.offsetTop + on.offsetHeight > placeList.scrollTop + placeList.clientHeight)) {
+        placeList.scrollTop = on.offsetTop - placeList.clientHeight / 3;
+      }
+    }
     if (typing && aiAsk.isConnected) aiAsk.focus({ preventScroll: true });
     reviewBox.replaceChildren(...(areaReview ? [areaReviewPanel()] : []));
     panelBox.replaceChildren(...(activeToolTab === 'merge' ? [sentenceMergePanel()] : activeToolTab === 'read' ? [aiPanel]
@@ -1443,7 +1503,8 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     rereadDraw = false; rereadBoxes = []; stopDictation();
     mergeAreaMode = false; mergeMode = false; mergePicked = []; pictureMode = false; pictureRect = null;
     areaReview = null; sentenceMergeOrder = []; activeSentenceId = null;
-    editAreaText = false; newTextArea = false; buttonState = 'idle'; buttonTarget = null;
+    editAreaText = false; newTextArea = false;
+    if (buttonState !== 'placing') { buttonState = 'idle'; buttonTarget = null; } // (placing goes on: the next file may be on this page)
     if (activeToolTab === 'audio') {
       ({ buttons: audioButtons = [], tracks: audioTracks = [], size: buttonSize = null } = buttonCache.get(n) || { buttons: [], tracks: [], size: null });
       loadButtons(n);
@@ -1797,6 +1858,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   function drawFrames() {
     const d = mine();
     pic.classList.toggle('off', !d); // (a page of no design: its areas cannot be drawn)
+    pic.classList.toggle('placing-button', activeToolTab === 'audio' && (buttonState === 'placing' || buttonState === 'moving'));
     const ref = d?.areas?.indexOf(areaOrderCursor) ?? -1;
     const overlays = showBoxes ? frames(d?.areas || [], tall, sel, ref, mergePicked) : [];
     const data = loaded.get(at);
