@@ -2130,9 +2130,9 @@ class Handler(SimpleHTTPRequestHandler):
             # (what went wrong, to be told: a file of the page missing, no room, no right to write …)
             why = f'{error.__class__.__name__}: {error.strerror or error}'[:200]
             if not stream:
-                return self.send_json({'error': f'The page could not be analyzed ({why}). Try “Read this page again” first.'}, 500)
+                return self.send_json({'error': f'The page could not be analyzed ({why}). Try Read → “Read this page only” first.'}, 500)
             try:
-                return tell(error=f'The page could not be analyzed ({why}). Try “Read this page again” first.')
+                return tell(error=f'The page could not be analyzed ({why}). Try Read → “Read this page only” first.')
             except OSError:
                 return None
 

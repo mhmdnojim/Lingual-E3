@@ -339,16 +339,22 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   let node = null;
   const scopeSelect = el('select', { class: 'select', 'aria-label': 'Apply page layout changes to' },
     el('option', { value: 'page' }, 'This page only'),
+    el('option', { value: 'all' }, 'All pages'),
+    el('option', { value: 'next' }, 'Next pages'),
+    el('option', { value: 'previous' }, 'Previous pages'),
+    el('option', { value: 'area' }, 'Selected area'),
     el('option', { value: 'range' }, 'Page range'),
-    el('option', { value: 'specific' }, 'Specific pages'),
-    el('option', { value: 'all' }, 'All pages'));
+    el('option', { value: 'specific' }, 'Specific pages'));
+  // The Read tab's Read button is named after the Scope chosen (and does what it says).
+  const READ_NAMES = { page: 'Read this page only', all: 'Read all pages', next: 'Read next pages', previous: 'Read previous pages',
+    area: 'Read selected area', range: 'Read page range', specific: 'Read specific pages' };
   const rangeStart = el('input', { class: 'input', type: 'number', min: numbers[0] || 1, max: numbers.at(-1) || 1, value: at, 'aria-label': 'First page in range' });
   const rangeEnd = el('input', { class: 'input', type: 'number', min: numbers[0] || 1, max: numbers.at(-1) || 1, value: at, 'aria-label': 'Last page in range' });
   const specificPages = el('input', { class: 'input', type: 'text', value: String(at), placeholder: '3, 5, 8-10', 'aria-label': 'Page numbers in the selected scope' });
   const copyBoxesToScope = el('input', { type: 'checkbox', 'aria-label': 'Copy this page’s box layout to every selected page' });
   const copyBoxesField = el('label', { class: 'field layout-copy-scope' }, copyBoxesToScope,
     el('span', {}, 'Copy this page’s box layout to every selected page'));
-  const scopeHint = el('p', { class: 'hint layout-scope-hint' }, 'Scope applies to reading or box changes. Picture and audio edits stay on this page.');
+  const scopeHint = el('p', { class: 'hint layout-scope-hint' }, 'The Read button reads the pages of the Scope. Apply saves the pages you changed. Picture and audio edits stay on this page.');
   const scopeFields = el('div', { class: 'layout-scope-fields' },
     el('label', { class: 'field' }, el('span', {}, 'From page'), rangeStart),
     el('label', { class: 'field' }, el('span', {}, 'To page'), rangeEnd),
@@ -1482,6 +1488,32 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       el('div', { class: 'form-buttons' },
         el('button', { class: 'btn small', type: 'button', disabled: !sentenceUndo.length || sentenceBusy, onclick: undoSentence, html: icon('back') }, 'Undo sentence change')));
   }
+  /** The Read button: it reads what the Scope says (its name is the Scope's: "Read all pages" …). */
+  function readButton() {
+    const scope = scopeSelect.value;
+    if (readingAll) return action('Stop reading pages', () => { readingAll.cancel = true; }, 'stop', { pressed: true, title: 'Stop after the page being read now' });
+    if (settingBoxes) return action('Putting boxes…', () => {}, 'books', { disabled: true });
+    if (rereadingArea) return action('Reading…', () => {}, 'transcribe', { disabled: true });
+    const name = READ_NAMES[scope] || 'Read';
+    if (scope === 'page') {
+      return action(name, () => readScopedPages([at]), 'transcribe', { title: 'Read this page again from the PDF text, or with OCR, and find its boxes again (a scanned page: a minute or two)' });
+    }
+    if (scope === 'area') {
+      return action(name, rereadSelectedArea, 'transcribe', { disabled: sel < 0 || !onReadArea,
+        title: sel < 0 ? 'First choose a box: click it on the page, or its number in the list' : 'Read the chosen box again with OCR, then check the sentences found' });
+    }
+    const pages = scopeTargets(false);
+    const span = pages?.length ? (pages.length === 1 ? `page ${pages[0]}` : `pages ${pages[0]}–${pages[pages.length - 1]}`) : 'no page';
+    const fast = built() && onSetBoxes; // (a finished book: boxes from the text it has, in seconds)
+    return action(name, () => {
+      const todo = scopeTargets(true);
+      if (!todo?.length) return;
+      if (fast) setBoxes(todo, scope === 'all' ? 'all pages' : scope === 'next' ? 'the next pages' : scope === 'previous' ? 'the previous pages' : 'these pages');
+      else readScopedPages(todo);
+    }, scope === 'all' ? 'books' : scope === 'next' ? 'right' : scope === 'previous' ? 'left' : 'transcribe', { disabled: !pages?.length,
+      title: fast ? `${span}: a box round each paragraph, from the text the book has (a few seconds, no new OCR), saved. Boxes you changed there are replaced.`
+        : `${span}: read from the PDF text, or with OCR (a scanned page: a minute or two each)` });
+  }
   function renderToolPanel() {
     toolActions.setAttribute('aria-labelledby', `layout-tab-${activeToolTab}`);
     toolTabs.querySelectorAll('[role="tab"]').forEach((tab) => {
@@ -1492,24 +1524,9 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     const items = [];
     let itemsMerge = null;
     if (activeToolTab === 'read') {
-      const scopeLabel = scopeSelect.value === 'page' ? 'Read this page again' : 'Read selected pages again';
-      items.push(action(readingAll ? 'Stop reading pages' : scopeLabel, readingAll ? () => { readingAll.cancel = true; } : readScopedPages,
-        readingAll ? 'stop' : 'transcribe', { disabled: rereadingArea, title: 'Read the selected page scope with PDF text extraction or OCR', pressed: !!readingAll }));
-      if (built() && onSetBoxes) { // (many pages at once: boxes from the text the book has, in seconds)
-        const after = numbers.filter((n) => n > at), before = numbers.filter((n) => n < at);
-        const span = (pages) => (pages.length ? ` (${pages[0]}${pages.length > 1 ? `–${pages[pages.length - 1]}` : ''})` : '');
-        const busy = !!settingBoxes || !!readingAll || rereadingArea;
-        const note = 'puts a box round each paragraph, from the text the book has (a few seconds, no new OCR), and saves them. Boxes you changed there are replaced.';
-        items.push(action(settingBoxes ? 'Putting boxes…' : `Read all pages${span(numbers)}`, () => setBoxes(numbers, 'all pages'), 'books',
-          { disabled: busy, title: `Every page: ${note}` }));
-        items.push(action(`Read next pages${span(after)}`, () => setBoxes(after, 'the next pages'), 'right',
-          { disabled: busy || !after.length, title: `The pages after this one: ${note}` }));
-        items.push(action(`Read previous pages${span(before)}`, () => setBoxes(before, 'the previous pages'), 'left',
-          { disabled: busy || !before.length, title: `The pages before this one: ${note}` }));
-      }
-      items.push(action(rereadingArea ? 'Reading…' : 'Read the selected area again', rereadSelectedArea, 'transcribe', {
-        disabled: rereadingArea || sel < 0 || !onReadArea,
-        title: sel < 0 ? 'First select an area: click its number in the list, or its box on the page' : 'Read the selected area with OCR again, then check the sentences found' }));
+      items.push(readButton());
+      items.push(action(eraseDraw ? 'Stop deleting' : 'Draw to delete', () => setEraseDraw(!eraseDraw), 'trash', { pressed: eraseDraw,
+        title: 'Drag over boxes or lines on the page to delete them: whole boxes go, a part of a box is cut out of it' }));
       items.push(action(rereadDraw ? `Stop drawing boxes (${rereadBoxes.length})` : 'Draw boxes to read', () => setRereadDraw(!rereadDraw), 'select-area', {
         pressed: rereadDraw, disabled: rereadingArea || !onReadArea,
         title: 'Drag boxes around text on the page (missing, badly read or new), then read them all with OCR and check what was found' }));
@@ -1542,7 +1559,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       if (onAnalyze) items.push(aiAskBox);
       toolNote.textContent = `${aiInfo?.ready
         ? 'AI layout suggestions use the OpenAI key configured in Admin → API.'
-        : 'To enable AI suggestions, configure OpenAI under Admin → API.'} “Read this page again” reads the page from the PDF text, or with OCR, and finds its areas again. “Read the selected area again” replaces that area’s text. Apply then saves it.${built() && onSetBoxes ? ' “Read all / next / previous pages” put a box round each paragraph of those pages in a few seconds, and save them.' : ''}`;
+        : 'To enable AI suggestions, configure OpenAI under Admin → API.'} The Read button reads what the Scope (top right) says: “Read this page only” reads the page again from the PDF text, or with OCR; “Read selected area” reads the chosen box again.${built() && onSetBoxes ? ' All, next, previous pages, a page range or specific pages get a box round each paragraph in a few seconds, saved.' : ''} “Draw to delete” takes out boxes or lines. Apply saves the pages you changed.`;
     } else if (activeToolTab === 'order') {
       if (ordering() || areaOrderMode) { // (a way of ordering is on: Done leaves it and applies the changes, with no question)
         items.push(action('Done: apply and stop ordering', () => {
@@ -1730,7 +1747,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     const own = built() ? Object.hasOwn(info.pageAreas || {}, String(n)) : hasSavedBoxes(n);
     status.textContent = buttonState === 'placing' ? `Page ${n}: tap a file to put its ▶ here.`
       : loading.has(n) ? `Reading page ${n}: its boxes will fit its text in a moment. You can go to other pages meanwhile.` : own
-      ? 'Showing this page’s saved boxes. Use Read → Read this page again only if you want to refresh its text and boundaries.' : '';
+      ? 'Showing this page’s saved boxes. Use Read → Read this page only if you want to refresh its text and boundaries.' : '';
     page.load(loaded.get(n)?.picture || picture(n), fallbackPicture?.(n));
     renderAll();
     renderWork();
@@ -1802,8 +1819,16 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   function scopeTargets(report = true) {
     msg.textContent = '';
     const fail = (text) => { if (report) msg.textContent = text; return null; };
-    if (scopeSelect.value === 'page') return [at];
+    if (scopeSelect.value === 'page' || scopeSelect.value === 'area') return [at];
     if (scopeSelect.value === 'all') return [...numbers];
+    if (scopeSelect.value === 'next') {
+      const pages = numbers.filter((n) => n > at);
+      return pages.length ? pages : fail('This is the last page: there are no next pages.');
+    }
+    if (scopeSelect.value === 'previous') {
+      const pages = numbers.filter((n) => n < at);
+      return pages.length ? pages : fail('This is the first page: there are no previous pages.');
+    }
     if (scopeSelect.value === 'range') {
       const from = Number(rangeStart.value), to = Number(rangeEnd.value);
       if (!Number.isInteger(from) || !Number.isInteger(to) || from > to) return fail('Enter a valid page range, with the first page before the last.');
@@ -1827,7 +1852,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     copyBoxesField.hidden = !targets || targets.length < 2;
     scopeHint.textContent = copyBoxesToScope.checked && !copyBoxesField.hidden
       ? `Saving will copy page ${at}’s box positions and reading order to every page in the scope, replacing their saved boxes.`
-      : 'Whole-page rereading keeps each page’s own results. Sentence, picture, and audio edits stay on the current page.';
+      : 'The Read button reads the pages of the Scope. Apply saves the pages you changed. Sentence, picture, and audio edits stay on the current page.';
   }
 
   function rememberPage(n) {
@@ -2004,7 +2029,9 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   /** The Apply button says how many pages have draft changes; the pages are listed to go to them (see the changes). */
   function applyPages() {
     const set = new Set(dirty);
-    if (scopeSelect.value !== 'page') (scopeTargets(false) || []).forEach((n) => set.add(n)); // (the Scope box: these pages too)
+    // (the Scope's pages too only when this page's boxes are copied to them: the Scope chosen to read all pages must
+    // not make all pages again — hours of OCR on a scanned book)
+    if (copyBoxesToScope.checked && !copyBoxesField.hidden) (scopeTargets(false) || []).forEach((n) => set.add(n));
     if (!set.size) set.add(at);
     return [...set].sort((x, y) => x - y);
   }
@@ -2299,7 +2326,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       el('p', { class: 'hint' }, data
         ? `Recognized page text (${data.words?.length || 0} words). Each box below shows its text.`
         : loading.has(at) ? 'This page is being read now. Its recognized text and paragraph outlines will appear here.'
-          : hasSavedBoxes(at) ? 'Saved page boxes are shown. Read this page again to refresh the recognized text or detect missing areas.'
+          : hasSavedBoxes(at) ? 'Saved page boxes are shown. Read this page only (Read tab) refreshes the recognized text or finds missing areas.'
             : 'No page text is loaded yet. Use Read to recognize this page.'),
       data ? el('details', { class: 'layout-page-transcript' },
         el('summary', {}, 'Show all recognized page text'), el('pre', {}, fullText || 'No text was recognized on this page.')) : '',
@@ -2641,7 +2668,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     const finish = () => { applying = false; save.disabled = false; renderAll(); };
     try {
       if (!applyBoxScope()) { finish(); return; }
-      if (built() && !dirty.size && scopeSelect.value === 'page') { // (nothing changed: nothing is made again)
+      if (built() && !dirty.size) { // (nothing changed: nothing is made again)
         status.textContent = `Page ${at} has no changes: there is nothing to apply.`;
         finish(); return;
       }

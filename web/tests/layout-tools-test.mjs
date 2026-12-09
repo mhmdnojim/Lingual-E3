@@ -364,19 +364,34 @@ try {
     await sleep(300);
   }
 
-  // ---- Read all / next / previous pages: boxes round the paragraphs of many pages at once, from the book's text
-  // (no OCR, nothing made again), saved.
+  // ---- One Read button, named after the Scope: all / next / previous pages get boxes round the paragraphs of their
+  // text at once (no OCR, nothing made again), saved. "Draw to delete" is in the Read tab too.
   await ui.tab('read');
+  const scope = async (value) => { await page.select('select[aria-label="Apply page layout changes to"]', value); await sleep(150); };
+  const readLabels = () => page.$$eval('.layout-tool-action', (b) => b.map((x) => `${x.textContent.trim()}${x.disabled ? ' (off)' : ''}`));
   {
     const jobBefore = (await api('GET', `/api/books/${book.id}/job`)).job;
-    const labels = await page.$$eval('.layout-tool-action', (b) => b.map((x) => `${x.textContent.trim()}${x.disabled ? ' (off)' : ''}`));
-    for (const want of ['Read all pages (1–2)', 'Read next pages (2)', 'Read previous pages (off)']) assert.ok(labels.includes(want), `"${want}" in ${labels.join(' | ')}`);
+    assert.deepEqual(await page.$$eval('select[aria-label="Apply page layout changes to"] option', (o) => o.map((x) => x.textContent)),
+      ['This page only', 'All pages', 'Next pages', 'Previous pages', 'Selected area', 'Page range', 'Specific pages'], 'the scopes, in this order');
+    const labels = await readLabels();
+    assert.equal(labels[0], 'Read this page only', 'the Read button is named after the Scope');
+    assert.ok(labels.includes('Draw to delete'), `Draw to delete in the Read tab: ${labels.join(' | ')}`);
+    for (const old of ['Read this page again', 'Read the selected area again', 'Read next pages']) assert.ok(!labels.includes(old), `no "${old}" button any more`);
+    for (const [value, name] of [['all', 'Read all pages'], ['next', 'Read next pages'], ['previous', 'Read previous pages (off)'], ['area', 'Read selected area (off)'],
+      ['range', 'Read page range'], ['specific', 'Read specific pages']]) {
+      await scope(value);
+      assert.equal((await readLabels())[0], name, `the Scope "${value}"`);
+    }
+    await scope('all');
+    assert.match(await page.$eval('.layout-tool-apply .btn.primary', (b) => b.textContent), /Apply changes to page 1$/, 'the Scope chosen to read does not make all pages again');
+    await scope('next');
     await shot('shot-10-read-pages');
     await ui.action('Read next pages');
     await page.waitForFunction(() => /Boxes put on 1 page from the book’s text, and saved/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''), { timeout: 10000 });
     let saved = await api('GET', `/api/books/${book.id}/designs`);
     assert.ok(saved.pageAreas['2']?.length >= 4, 'page 2 has its paragraph boxes');
     assert.ok(saved.auto.includes(2), 'marked as put by the app');
+    await scope('all');
     await ui.action('Read all pages');
     await page.waitForFunction(() => /Boxes put on 2 pages/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''), { timeout: 10000 });
     saved = await api('GET', `/api/books/${book.id}/designs`);
@@ -384,6 +399,7 @@ try {
     assert.equal((await ui.areas()).length, saved.pageAreas['1'].length, 'the page open shows its new boxes');
     assert.equal(await page.$$eval('.layout-changed-page', (b) => b.length), 0, 'nothing left to apply');
     assert.deepEqual((await api('GET', `/api/books/${book.id}/job`)).job, jobBefore, 'no page was made again');
+    await scope('page');
   }
 
   // ---- Deleting: the red × of the box chosen; "Draw to delete" takes out what is under the box drawn (whole boxes, or
@@ -439,17 +455,19 @@ try {
     assert.equal((await ui.areas()).length, n0);
   }
 
-  // ---- Read this page again: a real new reading of the page (not the book's saved text).
-  await ui.action('Read this page again');
+  // ---- Read this page only: a real new reading of the page (not the book's saved text).
+  await ui.action('Read this page only');
   await page.waitForFunction(() => /read using PDF text/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''), { timeout: 60000 });
   assert.equal((await ui.areas()).length, before2, 'the areas were found again');
 
-  // ---- Read the selected area again: its text is replaced at once.
+  // ---- Read selected area (the Scope "Selected area"): its text is replaced at once.
   await page.$eval('.design-area:nth-child(2) .n', (e) => e.click()); // (not by its place on the screen: the pinned tools can be over it)
-  await ui.action('Read the selected area again');
+  await scope('area');
+  await ui.action('Read selected area');
   await page.waitForFunction(() => /Area 2 read again: \d+ sentence/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''), { timeout: 60000 });
   assert.equal(await page.$('.layout-ocr-review'), null, 'no extra step');
   assert.match(await page.$eval('.layout-tool-apply .btn.primary', (b) => b.textContent), /Apply changes to page 1$/);
+  await scope('page');
   void status;
 
 

@@ -159,9 +159,13 @@ changes to page 7"); the other pages, and the corrections made on them, stay as 
 sentence corrections of a page made again are replaced. For a new book, Apply builds the whole book.
 After Apply the page shows its new sentences, numbered in reading order.
 
-- **Read**: **Read this page again** reads the page from the PDF's text, or with OCR, and finds its
-  areas again (also for a finished book); **Read the selected area again** reads that area with OCR
-  and replaces its text at once;
+- **Read**: one **Read** button, named after the **Scope** (top right) and doing what it says:
+  **Read this page only** reads the page from the PDF's text, or with OCR, and finds its areas again
+  (also for a finished book); **Read all pages / next pages / previous pages / page range /
+  specific pages** put a box round each paragraph of those pages from the book's text in a few
+  seconds, and save them (a book not made yet: each page is read); **Read selected area** reads the
+  chosen box with OCR and replaces its text at once; **Draw to delete** (also above the page): drag
+  over boxes or lines to take them out (whole boxes go; lines of a box are cut out of it);
   **Draw boxes to read**: drag one or more boxes around missing or badly read text (they are
   lettered A, B, C on the page), press **Read boxes**, then check what was found: every sentence
   is numbered here and on the page, can be unticked or corrected. A box drawn around one area
