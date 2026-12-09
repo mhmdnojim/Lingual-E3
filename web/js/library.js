@@ -1487,6 +1487,12 @@ export class Library {
         return [full, recordings];
       })
       .catch((error) => { all = null; throw error; }));
+    // Each page's pictures as made when the book was made, or when this page was made again here: a page made again
+    // gets new pictures, the others keep theirs (the browser does not fetch every page's picture again).
+    let madeAt = book.updated;
+    const pageMade = new Map();
+    const version = (k) => pageMade.get(Number(k)) ?? madeAt;
+    const allMade = () => { madeAt = book.updated; pageMade.clear(); };
     // The steps are one panel: when the book is made, "Next" slides on to its audio and video (not for the reader's own editing).
     const wizardFlow = !returnToReader && steps;
     layoutNode = designEditor({
@@ -1502,7 +1508,7 @@ export class Library {
       },
       info, first: n, pageKey: book.id, aiInfo, dictationLanguage: DICTATION[options?.language] || 'en-US', rtlBook: ['ar', 'fa', 'ur', 'he'].includes(options?.language),
       // small: the strip of pages under the page (a finished book's thumbnails: about 15 KB, not the page's 250 KB).
-      picture: (k, small = false) => book.status === 'ready' ? `/lib/${book.id}/${small ? 'thumbs' : 'pages'}/${k}.webp?v=${book.updated}` : `/lib/${book.id}/designs/${k}.webp?v=${info.token}`,
+      picture: (k, small = false) => book.status === 'ready' ? `/lib/${book.id}/${small ? 'thumbs' : 'pages'}/${k}.webp?v=${version(k)}` : `/lib/${book.id}/designs/${k}.webp?v=${info.token}`,
       fallbackPicture: (k) => book.status === 'ready' ? `/lib/${book.id}/designs/${k}.webp?v=${info.token}` : `/lib/${book.id}/pages/${k}.webp`,
       onCancel: () => { closeDialog(); if (!returnToReader) this.setScope('mine'); },
       onPage: (n, fresh = false) => api('POST', `/api/books/${book.id}/layout/${n}`, fresh ? { fresh: true } : undefined),
@@ -1518,6 +1524,7 @@ export class Library {
         const response = await fetch(`/api/books/${book.id}/pictures/${pageN}?${q}`, { method: 'POST', body: file });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.error || `The picture could not be replaced (${response.status}).`);
+        pageMade.set(Number(pageN), Date.now()); // (its new picture, in the strip too)
         return result;
       },
       onLoadButtons: async (pageN) => {
@@ -1545,13 +1552,18 @@ export class Library {
       // pages: only these pages are made again (a finished book); null: the whole book.
       onSave: async (designs, pageAreas, reportProgress, pages = null) => {
         await api('PUT', `/api/books/${book.id}/designs`, { designs, pageAreas });
-        if (pages && book.status === 'ready') await this.makePages(book, pages, reportProgress);
-        else if (!steps) await this.makeAll(book, options, n, { stayInLayouts: true, reportProgress });
-        else {
+        if (pages && book.status === 'ready') {
+          await this.makePages(book, pages, reportProgress);
+          for (const k of pages) pageMade.set(Number(k), book.updated);
+        } else if (!steps) {
+          await this.makeAll(book, options, n, { stayInLayouts: true, reportProgress });
+          allMade();
+        } else {
           // The first making of the book: its own step of the panel, with its progress; then on to the next one.
           const build = this.wizardBuild(book);
           try {
             await this.makeAll(book, options, n, { stayInLayouts: true, reportProgress: (m) => { reportProgress?.(m); build.say(m); } });
+            allMade();
             build.done();
           } catch (err) { build.fail(err.message); throw err; }
         }

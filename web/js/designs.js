@@ -1617,13 +1617,16 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       ({ buttons: audioButtons = [], tracks: audioTracks = [], size: buttonSize = null } = buttonCache.get(n) || { buttons: [], tracks: audioTracks, size: null });
       loadButtons(n);
     }
+    // A finished book: the boxes of the page's design are not its own (they were drawn on another page of the design):
+    // a page with no boxes of its own gets one around each of its paragraphs, saved by themselves.
+    const own = built() ? Object.hasOwn(info.pageAreas || {}, String(n)) : hasSavedBoxes(n);
     status.textContent = buttonState === 'placing' ? `Page ${n}: tap a file to put its ▶ here.`
-      : loading.has(n) ? `Reading page ${n}: its boxes will fit its text in a moment. You can go to other pages meanwhile.` : hasSavedBoxes(n)
+      : loading.has(n) ? `Reading page ${n}: its boxes will fit its text in a moment. You can go to other pages meanwhile.` : own
       ? 'Showing this page’s saved boxes. Use Read → Read this page again only if you want to refresh its text and boundaries.' : '';
     page.load(loaded.get(n)?.picture || picture(n), fallbackPicture?.(n));
     renderAll();
     renderWork();
-    if (onPage && !loaded.has(n) && !loading.has(n)) readPage(n, false, !hasSavedBoxes(n) && !records.get(n)?.custom);
+    if (onPage && !loaded.has(n) && !loading.has(n)) readPage(n, false, !own && !records.get(n)?.custom);
   }
 
   // A page opened that had no saved boxes: once read, its boxes are saved as its own (in a few seconds: the page is
@@ -2244,11 +2247,30 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     return box;
   }
 
+  // The strip of pages: made once, then only changed (the page open marked; a page made again: its new picture). Made
+  // again on each change, its pictures still on their way were dropped and asked for again: on a slow connection
+  // many stayed black.
+  const thumbs = new Map(); // page number: its button in the strip
+  let stripAt = null;
   function renderStrip() {
-    strip.replaceChildren(el('span', { class: 'hint' }, `Pages (${numbers.length}):`),
-      ...numbers.map((n) => el('button', { type: 'button', class: 'design-thumb', 'aria-current': n === at ? 'page' : null, title: `Page ${n}`, onclick: () => show(n) },
-        el('img', { src: picture(n, true), alt: '', loading: 'lazy' }), el('span', {}, String(n)))));
-    strip.querySelector('[aria-current]')?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+    if (!thumbs.size) {
+      strip.replaceChildren(el('span', { class: 'hint' }, `Pages (${numbers.length}):`),
+        ...numbers.map((n) => {
+          const b = el('button', { type: 'button', class: 'design-thumb', title: `Page ${n}`, onclick: () => show(n) },
+            el('img', { src: picture(n, true), alt: '', loading: 'lazy', decoding: 'async' }), el('span', {}, String(n)));
+          thumbs.set(n, b);
+          return b;
+        }));
+    }
+    for (const [n, b] of thumbs) {
+      if (n === at) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+      const img = b.firstChild, src = picture(n, true);
+      if (img.getAttribute('src') !== src) img.setAttribute('src', src);
+    }
+    if (stripAt !== at) { // (another page: brought into sight)
+      stripAt = at;
+      thumbs.get(at)?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+    }
   }
 
   function remove(i) {

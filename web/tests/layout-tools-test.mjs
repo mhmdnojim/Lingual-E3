@@ -314,6 +314,12 @@ try {
     const strip = await page.$$eval('.design-thumb img', (imgs) => imgs.map((i) => i.getAttribute('src')));
     assert.ok(strip.length && strip.every((s) => /\/thumbs\/\d+\.webp/.test(s)), `the strip shows thumbnails: ${strip.join(' ')}`);
     assert.equal(await page.evaluate(async (u) => (await fetch(u)).status, strip[0]), 200, 'the thumbnail is there');
+    // Made once: other clicks do not make its pictures again (on a slow connection they stayed black).
+    await page.evaluate(() => { window.__thumb = document.querySelector('.design-thumb img'); });
+    await ui.tab('order'); await ui.tab('merge');
+    await page.click('.design-page-tools button[title="Show or hide boxes"]'); await page.click('.design-page-tools button[title="Show or hide boxes"]');
+    assert.ok(await page.evaluate(() => document.querySelector('.design-thumb img') === window.__thumb), 'the strip is not made again');
+    assert.equal(await page.$eval('.design-thumb[aria-current="page"] span', (s) => s.textContent), '1', 'the page open is marked');
   }
   { // A page being read (slowed down here): the label above the page says so and its boxes are faded; then its boxes
     // are saved by themselves, and the page is not made again (no OCR: its boxes come from the book's own text).
@@ -329,7 +335,18 @@ try {
     assert.match(await page.$eval('.design-work', (e) => e.textContent), /Reading this page/);
     assert.ok(await page.$('.design-stage.reading'), 'the boxes are faded while the page is read');
     assert.match(await ui.status(), /Reading page 2/);
+    assert.equal(await page.$eval('.design-thumb[aria-current="page"] span', (s) => s.textContent), '2', 'page 2 is marked in the strip');
+    assert.ok(await page.evaluate(() => document.querySelector('.design-thumb img') === window.__thumb), 'still the same strip');
     await shot('shot-9-reading');
+    if (process.env.SHOTS) { // (a copy of the strip on top of everything: the steps above the editor push it out of sight here)
+      await page.evaluate(() => {
+        const copy = document.querySelector('.design-strip').cloneNode(true);
+        Object.assign(copy.style, { position: 'fixed', left: '0', top: '0', width: '600px', zIndex: 99999, background: 'var(--surface)' });
+        copy.id = 'strip-copy'; (document.querySelector('dialog[open]') || document.body).append(copy);
+      });
+      await (await page.$('#strip-copy')).screenshot({ path: `${process.env.SHOTS}/shot-9b-strip.png` });
+      await page.evaluate(() => document.getElementById('strip-copy').remove());
+    }
     await page.waitForFunction(() => document.querySelector('.design-work').hidden, { timeout: 15000 });
     assert.equal(await page.$('.design-stage.reading'), null, 'read: the boxes are not faded');
     page.off('request', slow);

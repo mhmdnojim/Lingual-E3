@@ -1440,7 +1440,8 @@ svg.framed .handle[data-h="10"], svg.framed .handle[data-h="01"] { cursor: nesw-
 .design-strip .hint { flex: none; align-self: center; margin: 0 4px 0 0; }
 .design-thumb { flex: none; display: grid; justify-items: center; gap: 2px; padding: 3px; border: 2px solid transparent; border-radius: 6px; background: none; color: var(--muted); font-size: 11.5px; cursor: pointer; }
 .design-thumb img { display: block; width: 54px; height: auto; border-radius: 3px; background: var(--surface-3); }
-.design-thumb[aria-current="page"] { border-color: var(--focus); color: var(--text); }
+.design-thumb[aria-current="page"] { border: 3px solid var(--focus); padding: 2px; background: color-mix(in srgb, var(--focus) 28%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 35%, transparent), 0 2px 10px rgb(0 0 0 / .35); color: var(--text); }
+.design-thumb[aria-current="page"] span { padding: 0 7px; border-radius: 999px; background: var(--focus); color: #fff; font-weight: 700; }
 /* Full page OCR and paragraph editor (js/designs.js): keep navigation above the page, the book
    in its own scroll area, and editing controls in the right-hand pane. */
 .dialog:has(.design-editor) { width: min(1800px, 98vw); height: 94vh; max-width: none; max-height: none; overflow: hidden; overflow: clip; } /* (clip: nothing can scroll its title and × out of sight) */
@@ -1458,7 +1459,7 @@ svg.framed .handle[data-h="10"], svg.framed .handle[data-h="01"] { cursor: nesw-
 .design-work { display: inline-flex; align-items: center; gap: 7px; min-height: 28px; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--focus) 14%, transparent); color: var(--text); font-size: .86rem; font-weight: 600; }
 .design-work[hidden] { display: none; }
 .design-work-spin { flex: none; width: 13px; height: 13px; border: 2px solid var(--focus); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
-.design-stage.reading .frames { opacity: .45; }
+.design-stage.reading .frames { opacity: .3; }
 .design-stage { display: flex; align-items: flex-start; justify-content: flex-start; min-width: 0; min-height: 0; overflow: auto; padding: 10px; background: #111318; }
 .design-stage { scroll-behavior: smooth; }
 .design-editor svg.framed.big { flex: none; width: 100%; max-width: none; max-height: none; border-radius: 2px; }

@@ -1042,13 +1042,10 @@ def review_layout(b, n, fresh=False):
         if saved and doc and img:
             design = next((item for item in saved['designs'] if n in item['pages']), None)
             areas = saved.get('pageAreas', {}).get(str(n))
-            if areas is None and doc.get('edited') and doc.get('blocks') and doc.get('words'):
-                # The owner corrected this page's text in the reader and saved no boxes of their own for it:
-                # start from the paragraphs of the corrected text, so the boxes match what the reader shows.
-                areas = designs.paragraph_areas(doc, img.width, img.height)
-            if areas is None and not saved.get('checked') and doc.get('blocks') and doc.get('words'):
-                # The designs were never checked by the owner, so their boxes were not used to read this page: show the
-                # paragraphs its text really has (as "Read this page again" does), in reading order.
+            if areas is None and doc.get('blocks') and doc.get('words'):
+                # No boxes of its own: one box around each paragraph the page has in the book (corrected in the reader or
+                # not), in reading order: they fit its text at once. (Not the boxes of its design: those were drawn on
+                # another page of the design, and do not fit this one.)
                 areas = designs.paragraph_areas(doc, img.width, img.height)
             if areas is None:
                 areas = (design or {}).get('areas') or []
