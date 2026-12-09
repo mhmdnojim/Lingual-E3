@@ -914,7 +914,12 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   // The book's audio and video (Add a folder, Add files …): made once; after a change the buttons are read again.
   let mediaNode = null;
   const media = () => {
-    if (!mediaNode && mediaPanel) mediaNode = mediaPanel(() => { buttonCache.clear(); if (node?.isConnected) loadButtons(at); });
+    if (!mediaNode && mediaPanel) mediaNode = mediaPanel(async () => {
+      buttonCache.clear();
+      if (!node?.isConnected) return;
+      await loadButtons(at);
+      if (buttonState === 'placing') { buttonTarget = audioTracks.find((t) => !t.placed) || buttonTarget; renderAll(); } // (files added: the first of them is marked)
+    });
     return mediaNode;
   };
   let preview = null; // (a recording being listened to from the list)
@@ -946,8 +951,9 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     } finally { loadingButtons = false; if (node?.isConnected) renderAll(); }
   }
   const fileName = (t) => t?.title || t?.name || 'the recording';
-  /** Play buttons put one file after the other: the first file without a button is chosen; a click on the page puts
-   *  its button there, and the next file is chosen (nextTarget) — until Finish, or the last file. */
+  /** Add play buttons: the book's files listed (they stay listed while the pages are changed, until Finish). A tap on
+   *  a file (or its +, or Add) puts its ▶ on the page open now, at once, where the page is seen; it is dragged where
+   *  it belongs. The file after it is marked, for the next tap on Add. */
   async function beginPlaceButton() {
     buttonState = 'placing'; buttonTarget = null;
     stopSpeech(); playMode = false; audioPick = null;
@@ -955,7 +961,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     await loadButtons(at);
     if (buttonState !== 'placing' || !node?.isConnected) return;
     buttonTarget = audioTracks.find((t) => !t.placed) || audioTracks[0] || null;
-    status.textContent = buttonTarget ? `Click on the page where the play button of ${fileName(buttonTarget)} goes. Then the next file is chosen.` : '';
+    status.textContent = audioTracks.length ? `Tap a file: its ▶ is put on page ${at} at once. Then drag the ▶ where it belongs.` : '';
     renderAll();
   }
   function finishPlacing() {
@@ -963,33 +969,87 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     status.textContent = 'Done: the play buttons are saved.';
     renderAll();
   }
-  /** The file after the one chosen (said: what was done, told first); after the last one: finished. */
-  function nextTarget(said = '') {
-    const i = audioTracks.findIndex((t) => t.file === buttonTarget?.file);
-    const next = audioTracks[i + 1];
-    if (!next) { buttonState = 'idle'; buttonTarget = null; status.textContent = `${said}That was the last file.`; renderAll(); return; }
-    buttonTarget = next;
-    status.textContent = `${said}Now click where the play button of ${fileName(next)} goes (on another page: go to that page first).`;
+  /** Mark the file after this one (or the one marked) for the next Add. */
+  function nextTarget(after = buttonTarget) {
+    const i = audioTracks.findIndex((t) => t.file === after?.file);
+    buttonTarget = audioTracks.slice(i + 1).find((t) => !t.placed) || audioTracks[i + 1] || audioTracks[i] || null;
     renderAll();
+  }
+  /** The size of page n in its pixels (where the buttons are), from the book: never by reading the page. */
+  async function pageSize(n) {
+    const known = () => buttonCache.get(n)?.size || (n === at && buttonSize) || (loaded.get(n)?.width && loaded.get(n));
+    if (!known()) await loadButtons(n);
+    return known() || null;
+  }
+  /** Where a new ▶ goes: on the right of the part of the page that is seen, under the ▶ already there. */
+  function freeSpot(size) {
+    const r = pic.getBoundingClientRect(), v = stage.getBoundingClientRect();
+    let top = 0.06, bottom = 0.94, left = 0, right = 1;
+    if (r.width > 0 && r.height > 0) {
+      top = Math.max(0.02, (v.top - r.top) / r.height); bottom = Math.min(0.98, (v.bottom - r.top) / r.height);
+      left = Math.max(0, (v.left - r.left) / r.width); right = Math.min(1, (v.right - r.left) / r.width);
+      if (bottom - top < 0.05) { top = 0.06; bottom = 0.94; }
+      if (right - left < 0.05) { left = 0; right = 1; }
+    }
+    const x = left + (right - left) * 0.88;
+    let y = top + (bottom - top) * 0.2;
+    const taken = (yy) => audioButtons.some((b) => Math.abs(b.x / size.width - x) < 0.04 && Math.abs(b.y / size.height - yy) < 0.03);
+    for (let k = 0; k < 40 && taken(y) && y < bottom - 0.04; k++) y += 0.035;
+    return { x: Math.round(x * size.width), y: Math.round(y * size.height) };
+  }
+  let saving = Promise.resolve(); // (the buttons added are saved one after the other: each answer has all those before it)
+  /** The file's ▶ put on the page open now: shown at once, saved behind (its answer: the page's buttons as saved). */
+  async function addToPage(t) {
+    if (!t || !onChangeButton) return;
+    const n = at;
+    const size = await pageSize(n);
+    if (!size) { status.textContent = `Page ${n} could not be loaded. Try again.`; return; }
+    const spot = freeSpot(size);
+    const temp = { t: t.kind || 'audio', title: fileName(t), x: spot.x, y: spot.y, pending: true, file: t.file };
+    audioButtons = [...audioButtons, temp];
+    const was = { placed: t.placed, pages: t.pages };
+    t.placed = true; t.pages = [...new Set([...(t.pages || []), String(n)])]; // (at once: the next file is the next one without a ▶)
+    if (!buttonTarget || buttonTarget.file === t.file) nextTarget(t); // (another file's + : the one marked stays marked)
+    status.textContent = `▶ ${fileName(t)} is on page ${n}: drag it where it belongs.${buttonTarget && buttonTarget.file !== t.file ? ` Next: ${fileName(buttonTarget)}.` : ''}`;
+    renderAll();
+    const save = saving.then(() => onChangeButton(n, 'POST', t, spot));
+    saving = save.catch(() => {});
+    try {
+      const list = await save;
+      const still = (at === n ? audioButtons : []).filter((b) => b.pending && b !== temp); // (added after it, not saved yet)
+      buttonCache.set(n, { buttons: list || [], tracks: audioTracks, size });
+      if (at === n) audioButtons = [...(list || []), ...still];
+    } catch (error) {
+      Object.assign(t, was);
+      if (at === n) audioButtons = audioButtons.filter((b) => b !== temp);
+      status.textContent = `${fileName(t)}: ${error.message}`;
+    }
+    if (node?.isConnected) renderAll();
   }
   async function changeButton(method, button, pointOnPage = null) {
     if (!onChangeButton || !button) return;
-    const data = loaded.get(at) || buttonSize || await readPage(at, false);
+    const n = at;
+    const data = await pageSize(n);
     if (!data) return;
     const x = pointOnPage ? pointOnPage.x * data.width : button.x;
     const y = pointOnPage ? pointOnPage.y * data.height : button.y;
+    if (method === 'PUT' && at === n) { audioButtons = audioButtons.map((b) => (b === button ? { ...b, x, y, pending: true } : b)); drawFrames(); }
     try {
-      const list = await onChangeButton(at, method, button, { x, y });
-      audioButtons = list || [];
-      if (method === 'POST') { // (its file is on a page now: the other pages' lists of files are read again)
-        audioTracks.forEach((t) => { if (t.file === button.file) t.placed = true; });
-        for (const k of [...buttonCache.keys()]) if (k !== at) buttonCache.delete(k);
+      const save = saving.then(() => onChangeButton(n, method, button, { x, y }));
+      saving = save.catch(() => {});
+      const list = await save;
+      if (method === 'DELETE') { // (on no page any more: told so in the list of files)
+        const t = audioTracks.find((x2) => button.src?.endsWith(`/${x2.file}`));
+        if (t) { t.pages = (t.pages || []).filter((k) => k !== String(n)); if (!t.pages.length && !(list || []).some((b) => b.src === button.src)) t.placed = false; }
       }
-      buttonCache.set(at, { buttons: audioButtons, tracks: audioTracks, size: buttonSize });
-      if (method === 'POST' && buttonState === 'placing') { nextTarget(`▶ ${fileName(button)} is on page ${at}. `); return; }
-      buttonState = 'idle'; buttonTarget = null;
+      buttonCache.set(n, { buttons: list || [], tracks: audioTracks, size: data });
+      if (at === n) audioButtons = list || [];
+      if (buttonState === 'moving') { buttonState = 'idle'; buttonTarget = null; }
       status.textContent = method === 'DELETE' ? 'Play button removed from this page.' : 'Play button saved on this page.';
-    } catch (error) { status.textContent = error.message; }
+    } catch (error) {
+      if (at === n) audioButtons = buttonCache.get(n)?.buttons || audioButtons.map((b) => (b.pending && b.src === button.src ? button : b));
+      status.textContent = error.message;
+    }
     renderAll();
   }
   function removeAudioButton(button) { return changeButton('DELETE', button); }
@@ -1085,32 +1145,38 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
         }, 'wave', { primary: chosen.length > 0, disabled: !chosen.length }),
         chosen.length ? action('Clear my choice', () => { audioPick.ids = []; audioPick.anchor = null; status.textContent = ''; renderToolPanel(); drawFrames(); }, 'stop') : null));
   }
-  /** The tool at the top of the Audio tab (it stays in sight): Add play buttons…, then the files, the one chosen marked.
-   *  A click on the page puts its button there and chooses the next file. */
+  /** The tool at the top of the Audio tab (it stays in sight): Add play buttons…, then the book's files — a tap on one
+   *  (or its +) puts its ▶ on this page at once; Add puts the one marked; Next file; Finish. */
   function placeTool() {
     placeList = null;
     if (buttonState !== 'placing') {
       return el('div', { class: 'layout-place-tool' },
         action('Add play buttons…', beginPlaceButton, 'plus', { primary: true, disabled: !onLoadButtons || !onChangeButton,
-          title: 'Choose a file, click on the page where its play button goes; then the next file is chosen' }));
+          title: 'The book’s files: tap one to put its play button on this page, then drag it where it belongs' }));
     }
     const current = audioTracks.find((t) => t.file === buttonTarget?.file);
-    const say = current ? ['Click on the page where ', el('b', {}, `▶ ${fileName(current)}`), ' goes.']
-      : [loadingButtons ? 'Loading the files…' : audioTracks.length ? 'Choose a file.' : 'There is no audio or video in this book yet: add files below (The book’s audio and video).'];
+    const where = (t) => (t.pages?.length ? `✓ p. ${t.pages.slice(0, 3).join(', ')}${t.pages.length > 3 ? '…' : ''}` : t.placed ? '✓ on a page' : 'no page yet');
     if (audioTracks.length) {
-      placeList = el('ul', { class: 'layout-place-files', 'aria-label': 'The files: the one chosen gets the next play button' }, ...audioTracks.map((t) => {
-        const on = t.file === current?.file;
-        return el('li', {}, el('button', { type: 'button', class: `layout-place-file${on ? ' current' : ''}`, 'aria-current': on ? 'true' : null,
-          onclick: () => { buttonTarget = t; status.textContent = `Now click on the page where the play button of ${fileName(t)} goes.`; renderToolPanel(); } },
-        el('span', {}, fileName(t)), el('small', {}, t.placed ? '✓ on a page' : 'no page yet')));
+      placeList = el('ul', { class: 'layout-place-files', 'aria-label': 'The book’s files: tap one to put its play button on this page' }, ...audioTracks.map((t) => {
+        const on = t.file === current?.file, here = t.pages?.includes(String(at));
+        const put = () => addToPage(t);
+        return el('li', { class: `${on ? 'current' : ''}${here ? ' here' : ''}` },
+          el('button', { type: 'button', class: `layout-place-file${on ? ' current' : ''}`, 'aria-current': on ? 'true' : null, title: `Put its ▶ on page ${at}`, onclick: put },
+            el('span', {}, fileName(t)), el('small', {}, here ? '✓ on this page' : where(t))),
+          el('button', { type: 'button', class: 'layout-place-add', title: `Put the ▶ of ${fileName(t)} on page ${at}`, 'aria-label': `Put the play button of ${fileName(t)} on page ${at}`, html: icon('plus'), onclick: put }));
       }));
     }
+    const say = loadingButtons && !audioTracks.length ? 'Loading the files…'
+      : audioTracks.length ? `Tap a file: its ▶ is put on page ${at} at once. Drag any ▶ on the page to move it.`
+        : 'There is no audio or video in this book yet: add files below (The book’s audio and video).';
     return el('div', { class: 'layout-place-tool placing' },
-      el('p', { class: 'layout-place-now', 'aria-live': 'polite' }, ...say),
+      el('p', { class: 'layout-place-now' }, say),
       placeList || '',
       el('div', { class: 'form-buttons' },
-        action('Skip this file', () => nextTarget(), 'right', { disabled: !current, title: 'Choose the next file without putting a button for this one' }),
-        action('Finish', finishPlacing, 'check', { primary: true, title: 'Stop adding play buttons' })));
+        action(current ? `Add ${fileName(current)}` : 'Add', () => addToPage(current), 'plus', { primary: true, disabled: !current,
+          title: `Put the ▶ of the file marked on page ${at}; the next file is marked` }),
+        action('Next file', () => nextTarget(), 'right', { disabled: !current, title: 'Mark the next file without adding this one' }),
+        action('Finish', finishPlacing, 'check', { title: 'Close the list of files' })));
   }
   /** The Audio tab below its tool: its parts, each opened or closed (the play buttons of this page, the book's files and
    *  their scripts, reading aloud). */
@@ -1506,10 +1572,10 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     editAreaText = false; newTextArea = false;
     if (buttonState !== 'placing') { buttonState = 'idle'; buttonTarget = null; } // (placing goes on: the next file may be on this page)
     if (activeToolTab === 'audio') {
-      ({ buttons: audioButtons = [], tracks: audioTracks = [], size: buttonSize = null } = buttonCache.get(n) || { buttons: [], tracks: [], size: null });
+      ({ buttons: audioButtons = [], tracks: audioTracks = [], size: buttonSize = null } = buttonCache.get(n) || { buttons: [], tracks: audioTracks, size: null });
       loadButtons(n);
     }
-    status.textContent = hasSavedBoxes(n)
+    status.textContent = buttonState === 'placing' ? `Page ${n}: tap a file to put its ▶ here.` : hasSavedBoxes(n)
       ? 'Showing this page’s saved boxes. Use Read → Read this page again only if you want to refresh its text and boundaries.' : '';
     page.load(loaded.get(n)?.picture || picture(n), fallbackPicture?.(n));
     renderAll();
@@ -1858,7 +1924,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   function drawFrames() {
     const d = mine();
     pic.classList.toggle('off', !d); // (a page of no design: its areas cannot be drawn)
-    pic.classList.toggle('placing-button', activeToolTab === 'audio' && (buttonState === 'placing' || buttonState === 'moving'));
+    pic.classList.toggle('placing-button', activeToolTab === 'audio' && buttonState === 'moving');
     const ref = d?.areas?.indexOf(areaOrderCursor) ?? -1;
     const overlays = showBoxes ? frames(d?.areas || [], tall, sel, ref, mergePicked) : [];
     const data = loaded.get(at);
@@ -1916,8 +1982,9 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       for (const button of audioButtons) {
         const moving = drag?.mode === 'button' && drag.button === button && drag.p;
         const x = moving ? drag.p.x * WIDE : button.x / size.width * WIDE, y = moving ? drag.p.y * tall : button.y / size.height * tall;
-        overlays.push(svg('g', { class: `layout-play-marker${moving ? ' moving' : ''}`, transform: `translate(${x} ${y})`, 'pointer-events': 'none' },
-          svg('circle', { r: 15 }), svg('text', { dy: '0.35em' }, '▶')));
+        const name = String(button.title || '').replace(/^(Track|Video|Listen to|Play) /, '');
+        overlays.push(svg('g', { class: `layout-play-marker${moving ? ' moving' : ''}${button.pending ? ' pending' : ''}`, transform: `translate(${x} ${y})`, 'pointer-events': 'none' },
+          svg('circle', { r: 15 }), svg('text', { dy: '0.35em' }, '▶'), name ? svg('text', { class: 'layout-play-name', x: 20, dy: '0.35em' }, name) : null));
       }
     }
     page.g.replaceChildren(...overlays);
@@ -2144,33 +2211,42 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(pic.getScreenCTM().inverse());
     return { x: clamp(p.x / WIDE), y: clamp(p.y / tall) };
   };
+  /** The play button (saved) under the point p of the page, if there is one. */
+  const markerAt = (p) => {
+    const size = buttonSize || loaded.get(at);
+    if (!size?.width || !onChangeButton) return null;
+    const near = audioButtons.filter((b) => !b.pending).map((b) => ({ b, far: Math.hypot((b.x / size.width - p.x) * WIDE, (b.y / size.height - p.y) * tall) }))
+      .sort((x, y) => x.far - y.far)[0];
+    return near && near.far <= 26 ? near.b : null;
+  };
   pic.addEventListener('pointerdown', (e) => {
+    if (e.button > 0) return;
+    if (activeToolTab === 'audio') { // (no boxes are drawn here: the page's ▶ are dragged; files are added from the list)
+      node.focus({ preventScroll: true });
+      const p = point(e);
+      const hit = e.target.closest('[data-sentence]');
+      if (hit && audioClick()) { audioSentenceClick(hit.dataset.sentence, e); e.preventDefault(); return; }
+      const free = !playMode && !audioPick; // (not reading aloud, not choosing sentences for new audio)
+      const marker = free && buttonState !== 'moving' && markerAt(p);
+      if (marker) { // (drag a play button to move it: also while the page is read)
+        drag = { mode: 'button', button: marker, from: p, p: null };
+        pic.setPointerCapture(e.pointerId);
+      } else if (buttonState === 'moving') {
+        if (buttonTarget) void changeButton('PUT', buttonTarget, p);
+      } else if (free) {
+        status.textContent = buttonState === 'placing' ? 'Tap a file in the list to put its ▶ on this page, then drag the ▶ where it belongs.'
+          : 'Drag a ▶ to move it. To add one: Add play buttons… at the top.';
+      }
+      e.preventDefault(); return;
+    }
     const d = mine();
-    if (!d || e.button > 0 || loading.has(at)) return;
+    if (!d || loading.has(at)) return;
     node.focus({ preventScroll: true }); // (the Delete key)
     const p = point(e);
     const handle = e.target.closest('[data-h]');
     const frame = e.target.closest('[data-k]');
     const hit = e.target.closest('[data-sentence]');
     if (hit && activeToolTab === 'merge' && !mergeMode && !mergeAreaMode && !areaReview) { toggleSentencePick(hit.dataset.sentence); e.preventDefault(); return; }
-    if (hit && audioClick()) { audioSentenceClick(hit.dataset.sentence, e); e.preventDefault(); return; }
-    const markerSize = buttonSize || loaded.get(at);
-    if (activeToolTab === 'audio' && buttonState === 'idle' && markerSize && onChangeButton) { // (drag a play button to move it)
-      const near = audioButtons.map((b) => ({ b, far: Math.hypot((b.x / markerSize.width - p.x) * WIDE, (b.y / markerSize.height - p.y) * tall) }))
-        .sort((x, y) => x.far - y.far)[0];
-      if (near && near.far <= 20) {
-        drag = { mode: 'button', button: near.b, from: p, p: null };
-        pic.setPointerCapture(e.pointerId);
-        e.preventDefault(); return;
-      }
-    }
-    if (buttonState === 'placing' || buttonState === 'moving') {
-      if (buttonTarget) {
-        const method = buttonState === 'placing' ? 'POST' : 'PUT';
-        void changeButton(method, buttonTarget, p);
-      } else status.textContent = 'Choose a recording or a Move action first.';
-      e.preventDefault(); return;
-    }
     if (mergeMode && frame) { toggleMergeArea(+frame.dataset.k); e.preventDefault(); return; }
     if (areaOrderMode) {
       if (frame) orderArea(+frame.dataset.k);
@@ -2203,7 +2279,10 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     e.preventDefault();
   });
   pic.addEventListener('pointermove', (e) => {
-    if (!drag) return;
+    if (!drag) { // (a hand over a play button: it can be dragged)
+      pic.classList.toggle('over-marker', activeToolTab === 'audio' && !playMode && !audioPick && buttonState !== 'moving' && !!markerAt(point(e)));
+      return;
+    }
     const p = point(e);
     const dx = p.x - drag.from.x, dy = p.y - drag.from.y;
     if (drag.mode === 'button') {

@@ -86,6 +86,76 @@ After `git push`:
 ssh root@SERVER-IP /opt/lingua-books/deploy/update.sh
 ```
 
+## Backup, and moving to a new server
+
+One backup file has the whole website:
+- the accounts, the books, the recordings and the translations;
+- people's new words and the corrections;
+- the AI keys (`web/server-config.json`);
+- the settings (`/etc/lingua-books.env`: the admin e-mail and the setup code);
+- the HTTPS settings.
+
+The code is not in it, because it comes from GitHub. The Python packages and the OCR and Whisper
+models are not in it either: the server downloads them again.
+
+**Make a backup** (on the server, as root). It takes a few minutes, and the file is checked
+after it is made:
+
+```
+bash /opt/lingua-books/deploy/backup.sh
+```
+
+The backups are kept in `/root/lingua-books-backups`. The 3 newest are kept; older ones are
+deleted. To keep a different number, add `--keep 5`.
+
+**A backup every night** at 03:30:
+
+```
+bash /opt/lingua-books/deploy/backup.sh --daily on
+```
+
+To stop the nightly backups: `--daily off`.
+
+**Keep a copy away from the server.** If the server is lost, its backups are lost too. On your
+computer, in PowerShell (`backup.sh` prints this line with the real file name):
+
+```
+scp root@dolinguabooks.com:/root/lingua-books-backups/lingua-books-backup-DATE.tar.gz .
+```
+
+**Move to a new server.** The new server must run Ubuntu, and you work as root.
+
+1. On the old server, make the last backup. `--stop` stops the website while the backup is
+   made, so nothing changes during the backup:
+   ```
+   bash /opt/lingua-books/deploy/backup.sh --stop
+   ```
+2. On the new server, copy the backup from the old server. Use the old server's IP and root
+   password:
+   ```
+   scp root@OLD-SERVER-IP:/root/lingua-books-backups/lingua-books-backup-DATE.tar.gz /root/
+   ```
+   Or upload the copy from your computer: `scp lingua-books-backup-DATE.tar.gz root@NEW-SERVER-IP:/root/`
+3. On the new server, get the restore script and run it:
+   ```
+   cd /root
+   curl -fsSLO https://raw.githubusercontent.com/mhmdnojim/Lingual-E3/main/deploy/restore.sh
+   bash restore.sh lingua-books-backup-DATE.tar.gz
+   ```
+   It checks every file of the backup, installs the website (10–20 minutes) and puts everything
+   back. At the end it shows the number of users and books, so you can compare them with the
+   backup.
+4. At Hostinger, open Domains → dolinguabooks.com → DNS. Set the A record `@` to the new
+   server's IP (`restore.sh` prints it). After 5–30 minutes the site opens on the new server,
+   and HTTPS starts by itself.
+
+**Other uses of `restore.sh`:**
+- To go back to a backup on the same server (after a mistake), run step 3 there.
+- To use another domain, add `--domain new.example.com`.
+
+`restore.sh` throws nothing away. What was on the server before is kept in
+`/root/lingua-books-before-restore-DATE/`. Delete that folder when the site is fine.
+
 ## Subscription access codes
 
 On a fresh server setup, `LB_REQUIRE_SUBSCRIPTION=1` is enabled. Users create an account, then
@@ -226,8 +296,7 @@ reader; it does not automatically rewrite an arbitrary application's code or Fla
 - Where things are on the server: the code in `/opt/lingua-books`, everything people add in
   `/var/lib/lingua-books`, the settings in `/etc/lingua-books.env` (after a change:
   `systemctl restart lingua-books`).
-- **Backups**: `/opt/lingua-books/deploy/backup.sh` makes one file with everything; copy it to
-  your computer now and then (`scp root@SERVER-IP:/root/lingua-books-*.tar.gz .`).
+- **Backups**: see "Backup, and moving to a new server" below.
 - **Limits** for each account (in `web/library.py`, `LIMITS`): 100 books, 600 MB, PDFs up to
   500 MB (a whole textbook) and 300 pages, 200 photos per book, 30 new books and 40 MP3s a day.
   Admins have no limits of books and space.

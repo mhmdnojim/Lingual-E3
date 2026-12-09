@@ -350,25 +350,40 @@ try {
   assert.ok(await page.$eval('.media-script-buttons', (e) => /Pause/.test(e.textContent) && /Cancel/.test(e.textContent)), 'pause and cancel');
   await page.click('.media-script-all input');
   await shot('shot-8-scripts');
-  // Add play buttons…: the tool at the top of the tab (in sight); the first file without a button is chosen; a click on
-  // the page puts its button there, and the next file is chosen (here it was the last one).
+  // In the Audio tab a click or a drag on the page draws no box (the ▶ are dragged; files are added from the list).
+  const areasBeforeAudio = (await ui.areas()).length;
+  await ui.drag(0.05, 0.9, 0.3, 0.97);
+  assert.equal((await ui.areas()).length, areasBeforeAudio, 'no box is drawn in the Audio tab');
+  assert.match(await ui.status(), /Drag a ▶ to move it/);
+  // Add play buttons…: the tool at the top of the tab (in sight): the book's files listed; a tap on one puts its ▶ on
+  // this page at once, where the page is seen; it is dragged where it belongs. The list stays open.
   assert.ok(await page.$eval('.layout-tool-panel', (e) => !!e.querySelector('.layout-place-tool')), 'the tool is at the top, in the pinned part');
   await ui.action('Add play buttons…');
   await page.waitForSelector('.layout-place-file.current', { timeout: 10000 });
-  assert.match(await page.$eval('.layout-place-now', (e) => e.textContent), /Click on the page where ▶ Track 1\.01 goes/);
-  const pageBox = await page.$eval('.design-editor svg.framed', (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
-  await page.mouse.click(pageBox.x + pageBox.w * 0.7, pageBox.y + pageBox.h * 0.6);
-  await page.waitForSelector('.layout-play-marker', { timeout: 10000 });
-  await page.waitForFunction(() => /Track 1\.01 is on page 1\. That was the last file/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''), { timeout: 5000 });
+  assert.match(await page.$eval('.layout-place-now', (e) => e.textContent), /Tap a file: its ▶ is put on page 1 at once/);
+  const tapped = Date.now();
+  await page.click('.layout-place-file.current');
+  await page.waitForSelector('.layout-play-marker', { timeout: 1500 });
+  assert.ok(Date.now() - tapped < 1500, 'the ▶ is shown at once');
+  await page.waitForSelector('.layout-play-marker:not(.pending)', { timeout: 10000 });
+  assert.match(await ui.status(), /Track 1\.01 is on page 1: drag it where it belongs/);
+  assert.match(await page.$eval('.layout-play-marker .layout-play-name', (e) => e.textContent), /^1\.01$/, 'the ▶ has its number beside it');
+  assert.ok(await page.$('.layout-place-tool.placing'), 'the files stay listed after the last one');
   const placed = (await api('GET', `/api/books/${book.id}`)).pages[0].a;
   assert.equal(placed.length, 1, 'the play button is on page 1');
-  await page.mouse.move(pageBox.x + pageBox.w * 0.7, pageBox.y + pageBox.h * 0.6); await page.mouse.down();
-  await page.mouse.move(pageBox.x + pageBox.w * 0.3, pageBox.y + pageBox.h * 0.8, { steps: 6 }); await page.mouse.up();
+  const pageBox = await page.$eval('.design-editor svg.framed', (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+  const markerCenter = (k = 0) => page.$$eval('.layout-play-marker circle', (cs, i) => { const r = cs[i].getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }, k);
+  { // dragged, with the list open
+    const m = await markerCenter();
+    await page.mouse.move(m.x, m.y); await page.mouse.down();
+    await page.mouse.move(pageBox.x + pageBox.w * 0.3, pageBox.y + pageBox.h * 0.8, { steps: 6 }); await page.mouse.up();
+  }
   await page.waitForFunction(() => /Play button saved/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''), { timeout: 10000 });
   const moved = (await api('GET', `/api/books/${book.id}`)).pages[0].a;
-  assert.ok(moved.length === 1 && moved[0].x < placed[0].x - 50 && moved[0].y > placed[0].y + 20, 'dragging the button moved it');
+  assert.ok(moved.length === 1 && moved[0].x < placed[0].x - 50 && moved[0].y > placed[0].y + 20, `dragging the button moved it: ${JSON.stringify([placed[0], moved[0]])}`);
+  assert.equal((await ui.areas()).length, areasBeforeAudio, 'dragging a ▶ draws no box');
   assert.ok(await page.evaluate(() => [...document.querySelectorAll('.layout-button-row .btn')].some((b) => b.textContent.trim() === 'Listen')), 'it can be listened to from the list');
-  // Two more files: their buttons put one after the other (a click each); one skipped; Finish.
+  // Three more files: the first of them is marked; its + or a tap puts one; Add puts the one marked; on another page too.
   {
     const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
     const wav = fs.readFileSync(path.join(os.tmpdir(), 'Fixture_1.01.wav'));
@@ -377,17 +392,35 @@ try {
     await page.waitForFunction(() => /4 recordings/.test(document.querySelector('.layout-panel-host .media-box')?.textContent || ''), { timeout: 30000 });
   }
   assert.equal(await page.$eval('.layout-audio-step[data-step="files"]', (d) => d.open), true, 'the files part stays open when files are added');
-  await ui.action('Add play buttons…');
   await page.waitForFunction(() => /Track 1\.02/.test(document.querySelector('.layout-place-file.current')?.textContent || ''), { timeout: 10000 });
-  await page.mouse.click(pageBox.x + pageBox.w * 0.2, pageBox.y + pageBox.h * 0.3);
-  await page.waitForFunction(() => /Track 1\.03/.test(document.querySelector('.layout-place-file.current')?.textContent || ''), { timeout: 10000 });
-  assert.match(await ui.status(), /Track 1\.02 is on page 1\. Now click where the play button of Track 1\.03 goes/);
+  assert.ok(await page.$('.layout-place-tool.placing'), 'the list is still open');
+  assert.equal(await page.$$eval('.layout-place-add', (b) => b.length), 4, 'a + by every file');
+  await page.evaluate(() => [...document.querySelectorAll('.layout-place-files li')].find((li) => /Track 1\.03/.test(li.textContent)).querySelector('.layout-place-add').click());
+  await ui.action('Add Track 1.02'); // (at once, while the one before is saved)
+  await page.waitForFunction(() => document.querySelectorAll('.layout-play-marker:not(.pending)').length === 3, { timeout: 10000 });
+  assert.match(await page.$eval('.layout-place-file.current', (e) => e.textContent), /Track 1\.04/, 'the next file without a ▶ is marked');
+  {
+    const [a, b2] = await Promise.all([markerCenter(1), markerCenter(2)]);
+    assert.ok(Math.hypot(a.x - b2.x, a.y - b2.y) > 20, 'two ▶ added one after the other are not on top of each other');
+  }
+  // Another page: the list stays open; Track 1.04 is put there.
+  await page.select('select[aria-label="Go to source page"]', '2');
+  await page.waitForFunction(() => document.querySelector('.layout-place-tool.placing') && /Track 1\.04/.test(document.querySelector('.layout-place-file.current')?.textContent || '')
+    && !document.querySelector('.layout-play-marker'), { timeout: 10000 });
+  await page.click('.layout-place-file.current');
+  await page.waitForFunction(() => document.querySelectorAll('.layout-play-marker:not(.pending)').length === 1, { timeout: 10000 });
+  assert.match(await page.$eval('.layout-place-files', (e) => e.textContent), /Track 1\.01✓ p\. 1/, 'each file says its pages');
   await shot('shot-6b-placing');
-  await ui.action('Skip this file');
-  await page.waitForFunction(() => /Track 1\.04/.test(document.querySelector('.layout-place-file.current')?.textContent || ''), { timeout: 5000 });
-  await page.mouse.click(pageBox.x + pageBox.w * 0.2, pageBox.y + pageBox.h * 0.4);
-  await page.waitForFunction(() => !document.querySelector('.layout-place-tool.placing') && document.querySelectorAll('.layout-play-marker').length === 3, { timeout: 10000 });
-  assert.deepEqual((await api('GET', `/api/books/${book.id}`)).pages[0].a.map((a) => a.title).sort(), ['Track 1.01', 'Track 1.02', 'Track 1.04']);
+  {
+    const pages = (await api('GET', `/api/books/${book.id}`)).pages;
+    const on = (n) => pages.find((p) => String(p.n) === n).a.map((a) => a.title).sort();
+    assert.deepEqual(on('1'), ['Track 1.01', 'Track 1.02', 'Track 1.03']);
+    assert.deepEqual(on('2'), ['Track 1.04']);
+  }
+  await page.select('select[aria-label="Go to source page"]', '1');
+  await page.waitForFunction(() => document.querySelectorAll('.layout-play-marker').length === 3, { timeout: 10000 });
+  await ui.action('Finish');
+  assert.equal(await page.$('.layout-place-tool.placing'), null, 'Finish closes the list');
   // The parts of the tab open and close.
   await page.click('.layout-audio-step[data-step="files"] > summary');
   assert.equal(await page.$eval('.layout-audio-step[data-step="files"]', (d) => d.open), false, 'a part closes');

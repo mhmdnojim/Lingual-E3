@@ -1475,6 +1475,17 @@ export class Library {
       }, { once: true });
     }
     let layoutNode = null, sentencesChanged = false;
+    // The book's pages (their play buttons, their sizes) and its recordings: fetched once for the window (not on each
+    // page); fetched again when its audio and video or its pages are changed. Each recording: the pages it is on.
+    let all = null;
+    const buttonsOf = () => (all ??= Promise.all([api('GET', `/api/books/${book.id}`), api('GET', `/api/books/${book.id}/tracks`)])
+      .then(([full, recordings]) => {
+        for (const it of recordings.items || []) {
+          it.pages = (full.pages || []).filter((p) => (p.a || []).some((a) => String(a.src || '').endsWith(`/${it.file}`))).map((p) => String(p.n));
+        }
+        return [full, recordings];
+      })
+      .catch((error) => { all = null; throw error; }));
     // The steps are one panel: when the book is made, "Next" slides on to its audio and video (not for the reader's own editing).
     const wizardFlow = !returnToReader && steps;
     layoutNode = designEditor({
@@ -1486,6 +1497,7 @@ export class Library {
       onApplyPage: async (pageN, designs, pageAreas, report) => {
         await api('PUT', `/api/books/${book.id}/designs`, { designs, pageAreas });
         if (book.status === 'ready') await this.makePages(book, [pageN], report, { quiet: true });
+        all = null;
       },
       info, first: n, pageKey: book.id, aiInfo, dictationLanguage: DICTATION[options?.language] || 'en-US', rtlBook: ['ar', 'fa', 'ur', 'he'].includes(options?.language),
       picture: (k) => book.status === 'ready' ? `/lib/${book.id}/pages/${k}.webp?v=${book.updated}` : `/lib/${book.id}/designs/${k}.webp?v=${info.token}`,
@@ -1507,7 +1519,7 @@ export class Library {
         return result;
       },
       onLoadButtons: async (pageN) => {
-        const [full, recordings] = await Promise.all([api('GET', `/api/books/${book.id}`), api('GET', `/api/books/${book.id}/tracks`)]);
+        const [full, recordings] = await buttonsOf();
         const page = full.pages?.find((p) => Number(p.n) === Number(pageN));
         return { buttons: page?.a || [], tracks: recordings.items || [], size: page ? { width: page.w, height: page.h } : null };
       },
@@ -1519,11 +1531,13 @@ export class Library {
           d = await api('DELETE', `${url}?${q}`);
         } else if (method === 'POST') d = await api('POST', url, { file: button.file, x: position.x, y: position.y });
         else d = await api('PUT', url, { src: button.src, from: [button.x, button.y], x: position.x, y: position.y });
+        const page = (await all?.catch(() => null))?.[0]?.pages?.find((p) => Number(p.n) === Number(pageN));
+        if (page) page.a = d.buttons || [];
         return d.buttons || [];
       },
       onAnalyze: (n, refresh, progress, instruction) => requestAILayout(book.id, n, refresh, progress, instruction),
       // The book's audio and video (as in its Settings): added here too; changed: its buttons are placed again.
-      mediaPanel: (changed) => this.mediaBox(book, changed),
+      mediaPanel: (changed) => this.mediaBox(book, (...args) => { all = null; return changed?.(...args); }),
       // New audio with a natural voice (My audio): its sentences are chosen on the page; its form is shown in the window.
       onNewAudio: ({ page, sentences, host }) => this.app.recordings.createFromLayout({ book, page, sentences, host }),
       // pages: only these pages are made again (a finished book); null: the whole book.
