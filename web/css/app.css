@@ -1455,6 +1455,10 @@ svg.framed .handle[data-h="10"], svg.framed .handle[data-h="01"] { cursor: nesw-
 .design-page-pane { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; overflow: hidden; }
 .design-page-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 40px; padding: 4px 8px; border-bottom: 1px solid var(--line); }
 .design-page-tools .hint { min-width: 42px; margin: 0; text-align: center; font-variant-numeric: tabular-nums; }
+.design-work { display: inline-flex; align-items: center; gap: 7px; min-height: 28px; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--focus) 14%, transparent); color: var(--text); font-size: .86rem; font-weight: 600; }
+.design-work[hidden] { display: none; }
+.design-work-spin { flex: none; width: 13px; height: 13px; border: 2px solid var(--focus); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+.design-stage.reading .frames { opacity: .45; }
 .design-stage { display: flex; align-items: flex-start; justify-content: flex-start; min-width: 0; min-height: 0; overflow: auto; padding: 10px; background: #111318; }
 .design-stage { scroll-behavior: smooth; }
 .design-editor svg.framed.big { flex: none; width: 100%; max-width: none; max-height: none; border-radius: 2px; }
@@ -1935,6 +1939,9 @@ svg.framed.big.placing-button, svg.framed.big.placing-button .frame { cursor: cr
 svg.framed.big.over-marker, svg.framed.big.over-marker .frame { cursor: grab; }
 .layout-play-marker.pending { opacity: 0.6; }
 .layout-play-marker text.layout-play-name { fill: #111; stroke: #fff; stroke-width: 4px; paint-order: stroke; font: bold 13px system-ui, sans-serif; text-anchor: start; }
+.layout-play-marker circle.layout-play-ring { fill: none; stroke: var(--focus); stroke-width: 4; }
+.layout-play-delete circle { fill: #dc2626; stroke: #fff; stroke-width: 2.5; }
+.layout-play-delete text { fill: #fff; font: bold 19px system-ui, sans-serif; text-anchor: middle; }
 .layout-audio-step .btn { font-weight: 600; border-width: 1.5px; }
 .layout-audio-step .media-add-files, .layout-audio-step .media-add-files:hover { background: #2563eb; border-color: #2563eb; color: #fff; }
 .layout-audio-step .media-add-folder { border-color: #2563eb; color: #60a5fa; background: color-mix(in srgb, #2563eb 14%, transparent); }
@@ -2140,7 +2147,7 @@ body.resizing-panel { user-select: none; cursor: col-resize; }
 .wizard-step.done .wizard-n { background: #2e9e5b; color: #fff; }
 .wizard-step.next { opacity: .65; }
 .wizard-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-.wizard-page .form-buttons { margin-top: 14px; }
+.wizard-page .form-buttons { margin-top: 14px; }
 
 
 

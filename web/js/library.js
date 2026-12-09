@@ -1453,6 +1453,7 @@ export class Library {
     put(loading);
     if (steps) this.wizardBook(book, options);
     let info;
+    const aiAsked = api('GET', '/api/layout-ai').catch(() => null); // (asked with the designs, not after them)
     try { info = await api('GET', `/api/books/${book.id}/designs`); }
     catch (err) {
       if (loading.isConnected) loading.replaceChildren(el('p', { class: 'form-msg', role: 'alert' }, err.message),
@@ -1462,7 +1463,7 @@ export class Library {
       else toast(err.message);
       return;
     }
-    const aiInfo = await api('GET', '/api/layout-ai').catch(() => null);
+    const aiInfo = await aiAsked;
     // The pages of the source (PDF) that are in the book, in order: the book's page k is the k-th of them.
     const sourcePages = [...new Set(info.pages || [...(info.designs || []).flatMap((d) => d.pages), ...(info.other || [])])].sort((a, b) => a - b);
     if (readerPage != null && sourcePages[Number(readerPage) - 1] != null) n = sourcePages[Number(readerPage) - 1];
@@ -1494,13 +1495,14 @@ export class Library {
         if (!wizardFlow) { closeDialog(); return; }
         if (book.status === 'ready') this.wizardGoto(3); else toast('Build the book first: press “Apply changes & build the book”.');
       },
-      onApplyPage: async (pageN, designs, pageAreas, report) => {
+      // A page opened that had no boxes of its own: its boxes saved. The page is not made again: its boxes were found
+      // from the text the book already has (made again, a scanned page would be read with OCR: a minute or two).
+      onApplyPage: async (pageN, designs, pageAreas) => {
         await api('PUT', `/api/books/${book.id}/designs`, { designs, pageAreas });
-        if (book.status === 'ready') await this.makePages(book, [pageN], report, { quiet: true });
-        all = null;
       },
       info, first: n, pageKey: book.id, aiInfo, dictationLanguage: DICTATION[options?.language] || 'en-US', rtlBook: ['ar', 'fa', 'ur', 'he'].includes(options?.language),
-      picture: (k) => book.status === 'ready' ? `/lib/${book.id}/pages/${k}.webp?v=${book.updated}` : `/lib/${book.id}/designs/${k}.webp?v=${info.token}`,
+      // small: the strip of pages under the page (a finished book's thumbnails: about 15 KB, not the page's 250 KB).
+      picture: (k, small = false) => book.status === 'ready' ? `/lib/${book.id}/${small ? 'thumbs' : 'pages'}/${k}.webp?v=${book.updated}` : `/lib/${book.id}/designs/${k}.webp?v=${info.token}`,
       fallbackPicture: (k) => book.status === 'ready' ? `/lib/${book.id}/designs/${k}.webp?v=${info.token}` : `/lib/${book.id}/pages/${k}.webp`,
       onCancel: () => { closeDialog(); if (!returnToReader) this.setScope('mine'); },
       onPage: (n, fresh = false) => api('POST', `/api/books/${book.id}/layout/${n}`, fresh ? { fresh: true } : undefined),
@@ -1556,7 +1558,10 @@ export class Library {
         return true;
       },
     });
-    if (loading.isConnected) put(layoutNode); // (closed meanwhile: not opened again)
+    if (loading.isConnected) { // (closed meanwhile: not opened again)
+      put(layoutNode);
+      if (book.status === 'ready') buttonsOf().catch(() => {}); // (asked now: the files of the Audio tab are there when it is opened)
+    }
   }
 
   async designs(book, _sample, questions, n, { returnToReader = false } = {}) {

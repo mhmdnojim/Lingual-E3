@@ -310,6 +310,42 @@ try {
   assert.equal(await page.$$eval('.layout-changed-page', (b) => b.length), 0);
   await sleep(800);
   assert.equal((await ui.areas()).length, before2 - 1, 'the merged layout is kept after applying');
+  { // The strip of pages under the page: a made book's small thumbnails, not its big page pictures (a slow connection).
+    const strip = await page.$$eval('.design-thumb img', (imgs) => imgs.map((i) => i.getAttribute('src')));
+    assert.ok(strip.length && strip.every((s) => /\/thumbs\/\d+\.webp/.test(s)), `the strip shows thumbnails: ${strip.join(' ')}`);
+    assert.equal(await page.evaluate(async (u) => (await fetch(u)).status, strip[0]), 200, 'the thumbnail is there');
+  }
+  { // A page being read (slowed down here): the label above the page says so and its boxes are faded; then its boxes
+    // are saved by themselves, and the page is not made again (no OCR: its boxes come from the book's own text).
+    const jobBefore = (await api('GET', `/api/books/${book.id}/job`)).job;
+    const slow = (req) => {
+      if (req.method() === 'POST' && /\/layout\/2$/.test(new URL(req.url()).pathname)) setTimeout(() => req.continue(), 2000);
+      else req.continue();
+    };
+    await page.setRequestInterception(true);
+    page.on('request', slow);
+    await page.select('select[aria-label="Go to source page"]', '2');
+    await page.waitForSelector('.design-work:not([hidden])', { timeout: 1500 });
+    assert.match(await page.$eval('.design-work', (e) => e.textContent), /Reading this page/);
+    assert.ok(await page.$('.design-stage.reading'), 'the boxes are faded while the page is read');
+    assert.match(await ui.status(), /Reading page 2/);
+    await shot('shot-9-reading');
+    await page.waitForFunction(() => document.querySelector('.design-work').hidden, { timeout: 15000 });
+    assert.equal(await page.$('.design-stage.reading'), null, 'read: the boxes are not faded');
+    page.off('request', slow);
+    await page.setRequestInterception(false);
+    const saved2 = async () => (await api('GET', `/api/books/${book.id}/designs`)).pageAreas?.['2'];
+    for (let i = 0; i < 50 && !(await saved2()); i++) await sleep(200);
+    assert.ok(await saved2(), 'page 2: its boxes are saved by themselves');
+    assert.deepEqual((await api('GET', `/api/books/${book.id}/job`)).job, jobBefore, 'page 2 was not made again');
+    // Apply with no change: nothing is made again.
+    await page.click('.layout-tool-apply .btn.primary');
+    await page.waitForFunction(() => /Page 2 has no changes: there is nothing to apply/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''), { timeout: 3000 });
+    await sleep(700);
+    assert.deepEqual((await api('GET', `/api/books/${book.id}/job`)).job, jobBefore, 'Apply with no change made nothing again');
+    await page.select('select[aria-label="Go to source page"]', '1');
+    await sleep(300);
+  }
 
   // ---- Read this page again: a real new reading of the page (not the book's saved text).
   await ui.tab('read');
@@ -421,10 +457,42 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.layout-play-marker').length === 3, { timeout: 10000 });
   await ui.action('Finish');
   assert.equal(await page.$('.layout-place-tool.placing'), null, 'Finish closes the list');
+  // A ▶ tapped is chosen (a ring, a red ×): Delete (or Backspace) removes it at once; its red × too (a phone has no
+  // Delete key). No area box is removed.
+  {
+    const onPage1 = async (count) => {
+      for (let i = 0; i < 50 && (await api('GET', `/api/books/${book.id}`)).pages[0].a.length !== count; i++) await sleep(200);
+      return (await api('GET', `/api/books/${book.id}`)).pages[0].a.length;
+    };
+    const m = await markerCenter(2);
+    await page.mouse.click(m.x, m.y);
+    await page.waitForSelector('.layout-play-marker.chosen .layout-play-ring', { timeout: 1500 });
+    assert.ok(await page.$('.layout-play-delete'), 'the ▶ chosen has a red ×');
+    assert.match(await ui.status(), /chosen: drag it to move it, or press Delete/);
+    await shot('shot-6c-chosen');
+    const pressed = Date.now();
+    await page.keyboard.press('Delete');
+    await page.waitForFunction(() => document.querySelectorAll('.layout-play-marker').length === 2, { timeout: 1500 });
+    assert.ok(Date.now() - pressed < 1500, 'the ▶ is gone at once');
+    assert.equal(await page.$('.layout-play-delete'), null, 'no red × when none is chosen');
+    assert.equal(await onPage1(2), 2, 'Delete removed it from the page');
+    assert.equal((await ui.areas()).length, areasBeforeAudio, 'Delete in the Audio tab removes no box');
+    await page.keyboard.press('Backspace'); // (none chosen: nothing removed, the user is told what to do)
+    assert.match(await ui.status(), /Tap a ▶ on the page first/);
+    const m2 = await markerCenter(1);
+    await page.mouse.click(m2.x, m2.y);
+    await page.waitForSelector('.layout-play-delete', { timeout: 1500 });
+    const x = await page.$eval('.layout-play-delete circle', (c) => { const r = c.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+    await page.mouse.click(x.x, x.y);
+    await page.waitForFunction(() => document.querySelectorAll('.layout-play-marker').length === 1, { timeout: 1500 });
+    assert.equal(await onPage1(1), 1, 'its red × removed it from the page');
+    assert.equal((await ui.areas()).length, areasBeforeAudio, 'no box is removed or drawn');
+  }
   // The parts of the tab open and close.
-  await page.click('.layout-audio-step[data-step="files"] > summary');
+  // (clicked as the element: the pinned tool at the top of the panel can be over it)
+  await page.$eval('.layout-audio-step[data-step="files"] > summary', (s) => s.click());
   assert.equal(await page.$eval('.layout-audio-step[data-step="files"]', (d) => d.open), false, 'a part closes');
-  await page.click('.layout-audio-step[data-step="files"] > summary');
+  await page.$eval('.layout-audio-step[data-step="files"] > summary', (s) => s.click());
   assert.ok(await page.evaluate(() => [...document.querySelectorAll('.layout-tool-action')].some((b) => /Make new audio/.test(b.textContent) && !b.disabled)), 'new audio can be made for a finished book');
   await shot('shot-6-audio');
 

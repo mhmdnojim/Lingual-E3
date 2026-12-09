@@ -11,7 +11,7 @@ const NS = 'http://www.w3.org/2000/svg';
 function svg(tag, attrs = {}, ...children) {
   const node = document.createElementNS(NS, tag);
   for (const [k, v] of Object.entries(attrs)) if (v != null) node.setAttribute(k, v);
-  node.append(...children);
+  node.append(...children.filter((c) => c != null && c !== false));
   return node;
 }
 
@@ -175,7 +175,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   dictationLanguage = 'en-US', rtlBook = false, onSentences = null,
   // steps: the guide of the steps of a book (a node, shown above the editor); finishLabel(): the text of the last
   // button; onFinished: what that button does (default: onCancel); onApplyPage(n, designs, pageAreas, report): a page
-  // opened that had no saved boxes is read, then saved (and, in a finished book, made again) by itself.
+  // opened that had no saved boxes is read, then its boxes are saved by themselves (the page is not made again).
   steps = null, finishLabel = null, onFinished = null, onApplyPage = null }) {
   const designs = structuredClone(info.designs);
   const other = [...info.other];
@@ -197,6 +197,8 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     audioButtons = [], audioTracks = [], buttonSize = null, buttonState = 'idle',
     buttonTarget = null, loadingButtons = false, readingAll = null, rereadingArea = false, speaking = false,
     areaReview = null, sentenceMergeOrder = [], activeSentenceId = null, speechRun = 0;
+  // Audio tab: the ▶ tapped on the page ({ n: its page, src, x, y }): Delete, Backspace or its red × remove it.
+  let chosenButton = null;
   let activeToolTab = 'read';
   // Audio tab: playMode: a click on a sentence reads from it; audioPick: sentences chosen for a new audio ({ ids, anchor, host }).
   let playMode = false, audioPick = null;
@@ -358,6 +360,22 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     tabs[next]?.click(); tabs[next]?.focus();
   });
   const zoomLabel = el('span', { class: 'hint', 'aria-live': 'polite' }, '100%');
+  // What is being done in the background (pages read, boxes saved): shown above the page until it is done.
+  const savingPages = new Set();
+  const work = el('span', { class: 'design-work', role: 'status', hidden: true });
+  function renderWork() {
+    const reading = [...loading].sort((x, y) => x - y), saving = [...savingPages].sort((x, y) => x - y);
+    const list = (pages) => (pages.length > 3 ? `${pages.slice(0, 3).join(', ')}…` : pages.join(', '));
+    const parts = [];
+    if (reading.includes(at)) parts.push('Reading this page: its boxes will fit its text in a moment');
+    const others = reading.filter((n) => n !== at);
+    if (others.length) parts.push(`Reading page${others.length > 1 ? 's' : ''} ${list(others)}`);
+    if (saving.length) parts.push(`Saving the boxes of page${saving.length > 1 ? 's' : ''} ${list(saving)}`);
+    work.hidden = !parts.length;
+    work.replaceChildren(el('span', { class: 'design-work-spin', 'aria-hidden': 'true' }), `${parts.join(' · ')}…`);
+    work.title = parts.length ? 'You can go to other pages meanwhile: each page keeps its own result.' : '';
+    stage?.classList.toggle('reading', reading.includes(at));
+  }
   const zoomBy = (amount) => { zoom = Math.max(50, Math.min(200, zoom + amount)); renderZoom(); };
   const renderZoom = () => { pic.style.width = `${zoom}%`; zoomLabel.textContent = `${zoom}%`; };
   let zoomAnchor = null; // (the point of the page being zoomed on: { fx, fy } of the page, and where and when the wheel last turned)
@@ -1033,7 +1051,14 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     if (!data) return;
     const x = pointOnPage ? pointOnPage.x * data.width : button.x;
     const y = pointOnPage ? pointOnPage.y * data.height : button.y;
+    const wasChosen = chosen() === button;
     if (method === 'PUT' && at === n) { audioButtons = audioButtons.map((b) => (b === button ? { ...b, x, y, pending: true } : b)); drawFrames(); }
+    if (method === 'DELETE' && at === n) { // (gone at once; back if it could not be removed)
+      audioButtons = audioButtons.filter((b) => b !== button);
+      if (wasChosen) chosenButton = null;
+      status.textContent = 'Play button removed from this page.';
+      renderAll();
+    }
     try {
       const save = saving.then(() => onChangeButton(n, method, button, { x, y }));
       saving = save.catch(() => {});
@@ -1044,6 +1069,10 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       }
       buttonCache.set(n, { buttons: list || [], tracks: audioTracks, size: data });
       if (at === n) audioButtons = list || [];
+      if (wasChosen && method === 'PUT') { // (moved: still the one chosen, where it is now)
+        const same = (list || []).filter((b) => b.src === button.src).sort((p, q) => Math.hypot(p.x - x, p.y - y) - Math.hypot(q.x - x, q.y - y))[0];
+        chosenButton = same ? { n, src: same.src, x: same.x, y: same.y } : null;
+      }
       if (buttonState === 'moving') { buttonState = 'idle'; buttonTarget = null; }
       status.textContent = method === 'DELETE' ? 'Play button removed from this page.' : 'Play button saved on this page.';
     } catch (error) {
@@ -1053,6 +1082,18 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     renderAll();
   }
   function removeAudioButton(button) { return changeButton('DELETE', button); }
+  /** The ▶ chosen on the page open now (saved: not one being saved), or null. */
+  function chosen() {
+    const c = chosenButton;
+    if (!c || c.n !== at) return null;
+    return audioButtons.find((b) => !b.pending && b.src === c.src && Math.abs(b.x - c.x) < 1.5 && Math.abs(b.y - c.y) < 1.5) || null;
+  }
+  /** Where the red × of the chosen ▶ is drawn (in the page's 1000-wide units): at its top right (top left at the
+   *  right edge of the page). */
+  function deleteSpot(b, size) {
+    const x = b.x / size.width * WIDE, y = b.y / size.height * tall;
+    return { x: x + (x > WIDE - 34 ? -19 : 19), y: y + (y < 34 ? 19 : -19) };
+  }
   /** Choose (or let go) a sentence to merge; the numbers 1, 2, 3 … on the page and in the list follow the order chosen. */
   function toggleSentencePick(id, on = null) {
     const pos = sentenceMergeOrder.indexOf(id);
@@ -1535,7 +1576,8 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
           el('button', { class: 'btn small', type: 'button', title: 'Maximize editor', 'aria-pressed': 'false', onclick: (e) => {
             const expanded = node.classList.toggle('expanded'); e.currentTarget.setAttribute('aria-pressed', String(expanded));
             e.currentTarget.title = expanded ? 'Restore editor' : 'Maximize editor';
-          } }, 'Maximize')),
+          } }, 'Maximize'),
+          work),
         stage, strip),
       el('aside', { class: 'design-controls' },
         toolPanel, status, toolNote, areaOrderHint, reviewBox, panelBox, side,
@@ -1575,15 +1617,17 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       ({ buttons: audioButtons = [], tracks: audioTracks = [], size: buttonSize = null } = buttonCache.get(n) || { buttons: [], tracks: audioTracks, size: null });
       loadButtons(n);
     }
-    status.textContent = buttonState === 'placing' ? `Page ${n}: tap a file to put its ▶ here.` : hasSavedBoxes(n)
+    status.textContent = buttonState === 'placing' ? `Page ${n}: tap a file to put its ▶ here.`
+      : loading.has(n) ? `Reading page ${n}: its boxes will fit its text in a moment. You can go to other pages meanwhile.` : hasSavedBoxes(n)
       ? 'Showing this page’s saved boxes. Use Read → Read this page again only if you want to refresh its text and boundaries.' : '';
     page.load(loaded.get(n)?.picture || picture(n), fallbackPicture?.(n));
     renderAll();
+    renderWork();
     if (onPage && !loaded.has(n) && !loading.has(n)) readPage(n, false, !hasSavedBoxes(n) && !records.get(n)?.custom);
   }
 
-  // A page opened that had no saved boxes: once read, its boxes are saved as its own (and the page made again in a
-  // finished book). One at a time; not while the whole book is being made.
+  // A page opened that had no saved boxes: once read, its boxes are saved as its own (in a few seconds: the page is
+  // not made again). One at a time; not while the whole book is being made.
   let applyChain = Promise.resolve();
   function autoApplyPage(n) {
     applyChain = applyChain.then(async () => {
@@ -1591,17 +1635,20 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       if (!onApplyPage || applying || !node.isConnected || !r || r.custom || !r.areas?.length) return;
       r.custom = true; r.edited = true;
       const say = (text) => { if (at === n && node.isConnected && !applying) status.textContent = text; };
+      savingPages.add(n); renderWork();
       try {
-        say(`Page ${n} read. Saving it…`);
+        say(`Page ${n} read. Saving its boxes…`);
         const pageAreas = Object.fromEntries([...records].filter(([, x]) => x.custom).map(([k, x]) => [String(k), x.areas]));
         await onApplyPage(n, designs.map((d) => ({ pages: d.pages, example: d.example, areas: d.areas })), pageAreas, say);
         info.pageAreas = { ...(info.pageAreas || {}), [String(n)]: structuredClone(r.areas) };
         dirty.delete(n);
-        say(`Page ${n} is read and saved${built() ? ' in the book' : ''}.`);
+        say(`Page ${n}: its boxes are saved.`);
         if (node.isConnected) renderApply();
       } catch (err) {
         r.custom = false; r.edited = false;
         say(`Page ${n} is read, but could not be saved yet: ${err.message}`);
+      } finally {
+        savingPages.delete(n); renderWork();
       }
     });
   }
@@ -1609,7 +1656,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   async function readPage(n, replace = false, apply = false) {
     if (loading.has(n)) return;
     loading.add(n);
-    renderNavigation();
+    renderNavigation(); renderWork();
     if (n === at) status.textContent = `Reading page ${n} and finding its paragraphs… You can browse other pages while this finishes.`;
     try {
       const data = await onPage(n, replace); // (replace: read it again from the PDF or with OCR, not what the book has)
@@ -1636,6 +1683,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       return null;
     } finally {
       loading.delete(n);
+      renderWork();
       if (at === n) renderAll(); else renderNavigation();
     }
   }
@@ -1837,7 +1885,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       ? el('div', { class: 'layout-changed-pages' }, el('span', { class: 'hint' }, 'Changes not applied yet, on page:'),
         ...pages.slice(0, 40).map((n) => el('button', { class: `link-btn layout-changed-page${n === at ? ' on' : ''}`, type: 'button', title: `Go to page ${n}`, onclick: () => show(n) }, String(n))),
         pages.length > 40 ? el('span', { class: 'hint' }, `… and ${pages.length - 40} more`) : null)
-      : el('span', { class: 'hint' }, built() ? `No unapplied changes. Apply makes page ${at} again; the other pages stay as they are.`
+      : el('span', { class: 'hint' }, built() ? 'No changes to apply. Your changes to boxes and text are kept as a draft until you press Apply.'
         : 'No unapplied changes. Applying builds the whole book: a long book takes several minutes.'));
   }
   /** While the book is rebuilt: the progress, here by the button (not far down the side). */
@@ -1979,12 +2027,20 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       width: drawn.w * WIDE, height: drawn.h * tall, 'pointer-events': 'none' }));
     const size = buttonSize || data;
     if (activeToolTab === 'audio' && size && audioButtons.length) {
+      const picked = chosen();
       for (const button of audioButtons) {
         const moving = drag?.mode === 'button' && drag.button === button && drag.p;
         const x = moving ? drag.p.x * WIDE : button.x / size.width * WIDE, y = moving ? drag.p.y * tall : button.y / size.height * tall;
         const name = String(button.title || '').replace(/^(Track|Video|Listen to|Play) /, '');
-        overlays.push(svg('g', { class: `layout-play-marker${moving ? ' moving' : ''}${button.pending ? ' pending' : ''}`, transform: `translate(${x} ${y})`, 'pointer-events': 'none' },
-          svg('circle', { r: 15 }), svg('text', { dy: '0.35em' }, '▶'), name ? svg('text', { class: 'layout-play-name', x: 20, dy: '0.35em' }, name) : null));
+        const on = button === picked;
+        overlays.push(svg('g', { class: `layout-play-marker${moving ? ' moving' : ''}${button.pending ? ' pending' : ''}${on ? ' chosen' : ''}`, transform: `translate(${x} ${y})`, 'pointer-events': 'none' },
+          on ? svg('circle', { class: 'layout-play-ring', r: 21 }) : null,
+          svg('circle', { r: 15 }), svg('text', { dy: '0.35em' }, '▶'), name ? svg('text', { class: 'layout-play-name', x: on ? 27 : 20, dy: '0.35em' }, name) : null));
+      }
+      if (picked && !(drag?.mode === 'button' && drag.p)) { // (its red ×: a tap removes it, as Delete does)
+        const spot = deleteSpot(picked, size);
+        overlays.push(svg('g', { class: 'layout-play-delete', transform: `translate(${spot.x} ${spot.y})`, 'pointer-events': 'none' },
+          svg('circle', { r: 11 }), svg('text', { dy: '0.35em' }, '×')));
       }
     }
     page.g.replaceChildren(...overlays);
@@ -2219,6 +2275,13 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       .sort((x, y) => x.far - y.far)[0];
     return near && near.far <= 26 ? near.b : null;
   };
+  /** The chosen ▶, when p is on its red ×. */
+  const deleteAt = (p) => {
+    const b = chosen(), size = buttonSize || loaded.get(at);
+    if (!b || !size?.width) return null;
+    const spot = deleteSpot(b, size);
+    return Math.hypot(p.x * WIDE - spot.x, p.y * tall - spot.y) <= 15 ? b : null;
+  };
   pic.addEventListener('pointerdown', (e) => {
     if (e.button > 0) return;
     if (activeToolTab === 'audio') { // (no boxes are drawn here: the page's ▶ are dragged; files are added from the list)
@@ -2227,15 +2290,21 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       const hit = e.target.closest('[data-sentence]');
       if (hit && audioClick()) { audioSentenceClick(hit.dataset.sentence, e); e.preventDefault(); return; }
       const free = !playMode && !audioPick; // (not reading aloud, not choosing sentences for new audio)
+      const gone = free && buttonState !== 'moving' && deleteAt(p);
+      if (gone) { void removeAudioButton(gone); e.preventDefault(); return; } // (its red ×)
       const marker = free && buttonState !== 'moving' && markerAt(p);
-      if (marker) { // (drag a play button to move it: also while the page is read)
+      if (marker) { // (tapped: chosen, for Delete; dragged: moved — also while the page is read)
+        chosenButton = { n: at, src: marker.src, x: marker.x, y: marker.y };
         drag = { mode: 'button', button: marker, from: p, p: null };
         pic.setPointerCapture(e.pointerId);
+        status.textContent = `▶ ${marker.title || 'Play button'} chosen: drag it to move it, or press Delete (or tap its red ×) to remove it.`;
+        drawFrames();
       } else if (buttonState === 'moving') {
         if (buttonTarget) void changeButton('PUT', buttonTarget, p);
       } else if (free) {
+        if (chosenButton) { chosenButton = null; drawFrames(); }
         status.textContent = buttonState === 'placing' ? 'Tap a file in the list to put its ▶ on this page, then drag the ▶ where it belongs.'
-          : 'Drag a ▶ to move it. To add one: Add play buttons… at the top.';
+          : 'Drag a ▶ to move it. Tap a ▶, then press Delete to remove it. To add one: Add play buttons… at the top.';
       }
       e.preventDefault(); return;
     }
@@ -2365,6 +2434,13 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       if (undoButton && !undoButton.disabled) undoButton.click();
       return;
     }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && activeToolTab === 'audio' && !e.target.closest('select, input, textarea, [contenteditable]')) {
+      e.preventDefault(); // (the Audio tab: the ▶ chosen is removed, never an area box)
+      const b = chosen();
+      if (b) void removeAudioButton(b);
+      else status.textContent = 'Tap a ▶ on the page first, then press Delete to remove it.';
+      return;
+    }
     if ((e.key === 'Delete' || e.key === 'Backspace') && sel >= 0 && !e.target.closest('select, input, textarea')) {
       e.preventDefault();
       remove(sel);
@@ -2386,7 +2462,11 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     const finish = () => { applying = false; save.disabled = false; renderAll(); };
     try {
       if (!applyBoxScope()) { finish(); return; }
-      // A finished book: only the pages with changes are made again (this page when nothing changed).
+      if (built() && !dirty.size && scopeSelect.value === 'page') { // (nothing changed: nothing is made again)
+        status.textContent = `Page ${at} has no changes: there is nothing to apply.`;
+        finish(); return;
+      }
+      // A finished book: only the pages with changes are made again (the pages of the Scope box too).
       const pages = built() ? applyPages() : null;
       if (onBeforeSave && await onBeforeSave(pages) === false) { finish(); return; }
       showApplying('Saving the layout…');

@@ -1094,7 +1094,7 @@ def review_layout(b, n, fresh=False):
             else:
                 raise OSError('Could not create a unique OCR temporary folder.')
             try:
-                img, doc, info = _read(b, options, [n - 1], build, lambda *_: None)[0]
+                img, doc, info = _read(b, options, [n - 1], build, lambda *_: None, reuse=not fresh)[0]
                 os.makedirs(os.path.dirname(picture), exist_ok=True)
                 img.save(picture, 'WEBP', quality=90)
                 areas = designs.paragraph_areas(doc, img.width, img.height)
@@ -1555,13 +1555,54 @@ def _text_pages(b, src):
 
 # ---------- PDF and photos: the page pictures and their words
 
-def _read(b, options, indices, build, progress, plan=None):
+def _ocr_engine_stamp():
+    """What reads the words now (the OCR engine, and the version of ocr.py): a word read by another is read again."""
+    try:
+        st = os.stat(ocr.__file__)
+        return [ocr.engine(), st.st_size, st.st_mtime_ns]
+    except OSError:
+        return [ocr.engine()]
+
+
+def _ocr_key(img, options):
+    """The same picture read with the same options by the same engine gives the same words: their key."""
+    h = hashlib.sha256(img.tobytes())
+    h.update(json.dumps([img.size, img.mode, options, _ocr_engine_stamp()], sort_keys=True, default=str).encode())
+    return h.hexdigest()
+
+
+def _ocr_saved(bid, i, key):
+    """The words OCR read on source page i (0-based) before, when they were read from this very picture (key)."""
+    try:
+        with open(folder(bid, 'ocr-cache', f'{i + 1}.json'), encoding='utf-8') as f:
+            d = json.load(f)
+        return d['raw'] if d.get('key') == key and isinstance(d.get('raw'), dict) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _ocr_keep(bid, i, key, raw):
+    """Keep the words OCR read on source page i: making the page again after its boxes changed is then a matter of
+    seconds (the words are put in the boxes again), not of reading the page again (a minute or two)."""
+    try:
+        os.makedirs(folder(bid, 'ocr-cache'), exist_ok=True)
+        tmp = folder(bid, 'ocr-cache', f'{i + 1}.json.{secrets.token_hex(4)}.tmp')
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'key': key, 'raw': raw}, f, ensure_ascii=False, separators=(',', ':'))
+        os.replace(tmp, folder(bid, 'ocr-cache', f'{i + 1}.json'))
+    except OSError:
+        pass  # (not kept: read again next time)
+
+
+def _read(b, options, indices, build, progress, plan=None, reuse=True):
     """These pages of the upload (0-based), made as the owner asked: [(picture, text document,
     info)]. info: how the words were found ('pdf'; 'hidden': the PDF's text hidden under a scan,
     made by OCR when it was scanned; or with OCR: 'scan' (no text in the PDF), 'broken' (the PDF's
     text was broken), 'ocr' (asked for), 'photo'), and how many lines of the
     page are pinyin, and in its margins; its words as found (raw) and the areas it was read by.
-    plan: {page number: the areas of its design} (designs.plan): those pages are read area by area."""
+    plan: {page number: the areas of its design} (designs.plan): those pages are read area by area.
+    reuse: a page OCR read before from the same picture with the same options: its words as read then (False: read
+    again, as "Read this page again" asks)."""
     src = folder(b['id'], 'source')
     if b['kind'] == 'pdf':
         found = _pdf_pages(os.path.join(src, 'book.pdf'), indices, options['ocrAll'], progress)
@@ -1570,9 +1611,19 @@ def _read(b, options, indices, build, progress, plan=None):
         found = _photo_pages([os.path.join(src, names[i]) for i in indices], progress)
     scans = [k for k, (_, raw, _) in enumerate(found) if raw is None]
     if scans:
-        raws = _ocr([found[k][0] for k in scans], build, options, progress)
-        for k, raw in zip(scans, raws):
-            found[k] = (found[k][0], raw, found[k][2])
+        keys = {k: _ocr_key(found[k][0], options) for k in scans}
+        todo = []
+        for k in scans:
+            raw = _ocr_saved(b['id'], indices[k], keys[k]) if reuse else None
+            if raw is None:
+                todo.append(k)
+            else:
+                found[k] = (found[k][0], raw, found[k][2])
+        if todo:
+            raws = _ocr([found[k][0] for k in todo], build, options, progress)
+            for k, raw in zip(todo, raws):
+                _ocr_keep(b['id'], indices[k], keys[k], raw)
+                found[k] = (found[k][0], raw, found[k][2])
     out = []
     for i, (img, raw, how) in zip(indices, found):
         raw = designs.layout_lines(raw, img)
