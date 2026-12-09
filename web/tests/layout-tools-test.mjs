@@ -364,8 +364,82 @@ try {
     await sleep(300);
   }
 
-  // ---- Read this page again: a real new reading of the page (not the book's saved text).
+  // ---- Read all / next / previous pages: boxes round the paragraphs of many pages at once, from the book's text
+  // (no OCR, nothing made again), saved.
   await ui.tab('read');
+  {
+    const jobBefore = (await api('GET', `/api/books/${book.id}/job`)).job;
+    const labels = await page.$$eval('.layout-tool-action', (b) => b.map((x) => `${x.textContent.trim()}${x.disabled ? ' (off)' : ''}`));
+    for (const want of ['Read all pages (1–2)', 'Read next pages (2)', 'Read previous pages (off)']) assert.ok(labels.includes(want), `"${want}" in ${labels.join(' | ')}`);
+    await shot('shot-10-read-pages');
+    await ui.action('Read next pages');
+    await page.waitForFunction(() => /Boxes put on 1 page from the book’s text, and saved/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''), { timeout: 10000 });
+    let saved = await api('GET', `/api/books/${book.id}/designs`);
+    assert.ok(saved.pageAreas['2']?.length >= 4, 'page 2 has its paragraph boxes');
+    assert.ok(saved.auto.includes(2), 'marked as put by the app');
+    await ui.action('Read all pages');
+    await page.waitForFunction(() => /Boxes put on 2 pages/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''), { timeout: 10000 });
+    saved = await api('GET', `/api/books/${book.id}/designs`);
+    assert.deepEqual(saved.auto, [1, 2]);
+    assert.equal((await ui.areas()).length, saved.pageAreas['1'].length, 'the page open shows its new boxes');
+    assert.equal(await page.$$eval('.layout-changed-page', (b) => b.length), 0, 'nothing left to apply');
+    assert.deepEqual((await api('GET', `/api/books/${book.id}/job`)).job, jobBefore, 'no page was made again');
+  }
+
+  // ---- Deleting: the red × of the box chosen; "Draw to delete" takes out what is under the box drawn (whole boxes, or
+  // the lines of a box: it is cut in two; a part with words beside it is not read).
+  {
+    const cut = await page.evaluate(async () => {
+      const { cutAreas } = await import('/web/js/designs.js');
+      const box = { x: 0.1, y: 0.1, w: 0.8, h: 0.3, kind: 'paragraph' };
+      const words = [0.12, 0.22, 0.32].flatMap((y) => [{ x: 0.12, y, w: 0.3, h: 0.03 }, { x: 0.5, y, w: 0.3, h: 0.03 }]);
+      return {
+        line: cutAreas([box], { x: 0.05, y: 0.2, w: 0.9, h: 0.06 }, words),
+        part: cutAreas([box], { x: 0.48, y: 0.2, w: 0.4, h: 0.06 }, words),
+        all: cutAreas([box], { x: 0, y: 0, w: 1, h: 1 }, words),
+        shapes: cutAreas([box], { x: 0.05, y: 0.2, w: 0.9, h: 0.06 }, null),
+        kept: cutAreas([{ ...box, kind: 'skip' }, { ...box, text: 'Typed.' }], { x: 0.05, y: 0.2, w: 0.9, h: 0.06 }, words),
+      };
+    });
+    const round = (a) => a.map((x) => [x.y, x.h].map((v) => Math.round(v * 1000) / 1000));
+    assert.equal(cut.line.cut, 1);
+    assert.deepEqual(round(cut.line.areas), [[0.1, 0.054], [0.316, 0.084]], 'the middle line is out: the box is in two, fitted to the lines kept');
+    assert.equal(cut.part.hidden, 1);
+    assert.deepEqual(cut.part.areas.map((a) => a.kind), ['paragraph', 'skip'], 'a word with words beside it: not read');
+    assert.equal(cut.all.deleted, 1); assert.equal(cut.all.areas.length, 0);
+    assert.deepEqual(round(cut.shapes.areas), [[0.1, 0.1], [0.26, 0.14]], 'a page not read yet: cut by the shapes');
+    assert.equal(cut.kept.typed, 1); assert.equal(cut.kept.areas.length, 2, 'a box not read, and one with typed text, stay');
+
+    const n0 = (await ui.areas()).length;
+    await page.$eval('.design-area:nth-child(1) .n', (e) => e.click());
+    await page.waitForSelector('.layout-area-delete', { timeout: 3000 });
+    await shot('shot-11-delete-box');
+    const x = await page.$eval('.layout-area-delete circle', (c) => { const b = c.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; });
+    await page.mouse.click(x.x, x.y);
+    await sleep(200);
+    assert.equal((await ui.areas()).length, n0 - 1, 'the red × deleted the box');
+    assert.match(await ui.status(), /Box 1 deleted/);
+    await page.click('button[aria-label="Undo the last layout edit"]');
+    await sleep(200);
+    assert.equal((await ui.areas()).length, n0, 'Undo brought it back');
+
+    await page.click('.design-erase');
+    assert.equal(await page.$eval('.design-erase', (b) => [b.getAttribute('aria-pressed'), b.textContent].join(' ')), 'true Stop deleting');
+    const f = await page.$eval('.frames .frame[data-k="0"] rect', (r) => {
+      const vb = r.ownerSVGElement.viewBox.baseVal;
+      return { x: +r.getAttribute('x') / vb.width, y: +r.getAttribute('y') / vb.height, w: +r.getAttribute('width') / vb.width, h: +r.getAttribute('height') / vb.height };
+    });
+    await ui.drag(Math.max(0, f.x - 0.01), Math.max(0, f.y - 0.005), Math.min(1, f.x + f.w + 0.01), f.y + f.h + 0.005);
+    assert.equal((await ui.areas()).length, n0 - 1, 'the box drawn over is deleted');
+    assert.match(await ui.status(), /1 box deleted\. Undo takes it back/);
+    assert.equal(await page.$eval('.design-erase', (b) => b.getAttribute('aria-pressed')), 'true', 'the tool stays on');
+    await page.click('.design-erase');
+    await page.click('button[aria-label="Undo the last layout edit"]');
+    await sleep(200);
+    assert.equal((await ui.areas()).length, n0);
+  }
+
+  // ---- Read this page again: a real new reading of the page (not the book's saved text).
   await ui.action('Read this page again');
   await page.waitForFunction(() => /read using PDF text/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''), { timeout: 60000 });
   assert.equal((await ui.areas()).length, before2, 'the areas were found again');

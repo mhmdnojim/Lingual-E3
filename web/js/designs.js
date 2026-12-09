@@ -74,6 +74,60 @@ export function orderInside(areas, rect, rtl = false) {
   const before = areas.slice(0, at).filter((a) => !inside.includes(a)).length;
   return { areas: [...others.slice(0, before), ...readingOrder(inside, rtl), ...others.slice(before)], inside: inside.length, first: before + 1 };
 }
+/**
+ * "Draw to delete": what is under rect (page fractions) is taken out of the boxes. A box (almost) all under it, or
+ * whose words are all under it, goes; a box cut across keeps its parts above and below the rect, fitted to their
+ * words; a part inside a box with words beside it (left or right) becomes a box not read ('skip': its words are left
+ * out). words: the page's words as fractions ({x, y, w, h}), or null when the page is not read yet (the boxes'
+ * shapes only). Boxes not read stay; a box with text typed in it only goes when it is all under rect.
+ * Returns { areas, deleted, cut, hidden, typed }: the new boxes and how many boxes were deleted, cut, partly hidden,
+ * or kept for their typed text.
+ */
+export function cutAreas(areas, rect, words = null) {
+  const PAD = 0.004, LEAST = 0.005; // (the room round the words kept; a box smaller than this is no box)
+  const x1 = rect.x + rect.w, y1 = rect.y + rect.h;
+  const within = (w, a) => {
+    const cx = w.x + w.w / 2, cy = w.y + w.h / 2;
+    return cx >= a.x && cx <= a.x + a.w && cy >= a.y && cy <= a.y + a.h;
+  };
+  const out = [];
+  let deleted = 0, cut = 0, hidden = 0, typed = 0;
+  for (const a of areas) {
+    const ix0 = Math.max(a.x, rect.x), iy0 = Math.max(a.y, rect.y), ix1 = Math.min(a.x + a.w, x1), iy1 = Math.min(a.y + a.h, y1);
+    if (a.kind === 'skip' || ix1 - ix0 < LEAST || iy1 - iy0 < LEAST) { out.push(a); continue; } // (not under it)
+    const covered = ((ix1 - ix0) * (iy1 - iy0)) / ((a.w * a.h) || 1);
+    const own = (words || []).filter((w) => within(w, a));
+    const kept = own.filter((w) => !within(w, rect));
+    if (own.length ? !kept.length : covered >= 0.8) { deleted += 1; continue; }
+    if (own.length && kept.length === own.length) { out.push(a); continue; } // (only its empty edge: nothing to take out)
+    if (typeof a.text === 'string') { typed += 1; out.push(a); continue; }
+    const hide = { x: ix0, y: iy0, w: ix1 - ix0, h: iy1 - iy0, kind: 'skip' };
+    let pieces = null;
+    if (!a.parts && own.length) { // (by its words: the lines above the rect, and those below it)
+      const above = kept.filter((w) => w.y + w.h / 2 < rect.y), below = kept.filter((w) => w.y + w.h / 2 > y1);
+      if (above.length + below.length === kept.length) {
+        pieces = [];
+        if (above.length) {
+          const bottom = Math.min(rect.y, Math.max(...above.map((w) => w.y + w.h)) + PAD);
+          pieces.push({ ...a, h: bottom - a.y });
+        }
+        if (below.length) {
+          const top = Math.max(y1, Math.min(...below.map((w) => w.y)) - PAD);
+          pieces.push({ ...a, y: top, h: a.y + a.h - top });
+        }
+      }
+    } else if (!a.parts && rect.x <= a.x + 0.002 && x1 >= a.x + a.w - 0.002) { // (not read yet: cut right across it)
+      pieces = [];
+      if (iy0 - a.y >= LEAST) pieces.push({ ...a, h: iy0 - a.y });
+      if (a.y + a.h - iy1 >= LEAST) pieces.push({ ...a, y: iy1, h: a.y + a.h - iy1 });
+    }
+    if (pieces) {
+      pieces = pieces.filter((p) => p.h >= LEAST);
+      if (pieces.length) { cut += 1; out.push(...pieces); } else deleted += 1;
+    } else { hidden += 1; out.push(a, hide); }
+  }
+  return { areas: out, deleted, cut, hidden, typed };
+}
 const clamp = (v) => Math.min(1, Math.max(0, v));
 const splitSentenceText = (text) => String(text || '').split(/\r?\n/).flatMap((line) =>
   (line.match(/[^.!?。！？]+[.!?。！？]*/gu) || []).map((part) => part.trim()).filter(Boolean));
@@ -176,7 +230,9 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   // steps: the guide of the steps of a book (a node, shown above the editor); finishLabel(): the text of the last
   // button; onFinished: what that button does (default: onCancel); onApplyPage(n, designs, pageAreas, report): a page
   // opened that had no saved boxes is read, then its boxes are saved by themselves (the page is not made again).
-  steps = null, finishLabel = null, onFinished = null, onApplyPage = null }) {
+  // onSetBoxes(pages): a finished book: a box round each paragraph of these pages, from the text the book has (no new
+  // reading), saved as their boxes: {page: areas}.
+  steps = null, finishLabel = null, onFinished = null, onApplyPage = null, onSetBoxes = null }) {
   const designs = structuredClone(info.designs);
   const other = [...info.other];
   const numbers = [...new Set(info.pages || [...designs.flatMap((d) => d.pages), ...other])].sort((a, b) => a - b);
@@ -191,6 +247,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     : numbers.includes(rememberedPage) ? rememberedPage : defaultPage;
   let sel = -1; // (the area selected)
   let tall = 1414; // (the page's height, the width being 1000)
+  let eraseDraw = false; // ("Draw to delete": a box drawn takes out what is under it)
   let zoom = 100, showBoxes = true, showSentences = false, areaDrawing = false, areaOrderMode = false,
     mergeAreaMode = false, mergePicked = [], mergeMode = false, pictureMode = false, pictureRect = null,
     pictureFile = null, pictureFit = 'cover', editAreaText = false, newTextArea = false,
@@ -338,6 +395,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
           areaDrawing = false; areaOrderMode = false; areaOrderCursor = null; orderRun = false;
         }
         if (key !== 'read') { rereadDraw = false; rereadBoxes = []; }
+        if (key === 'audio') eraseDraw = false;
         if (key !== 'text') stopDictation();
         if (key !== 'merge') { mergeAreaMode = false; mergeMode = false; mergePicked = []; }
         if (key !== 'pictures') { pictureMode = false; pictureRect = null; }
@@ -361,7 +419,43 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   });
   const zoomLabel = el('span', { class: 'hint', 'aria-live': 'polite' }, '100%');
   // What is being done in the background (pages read, boxes saved): shown above the page until it is done.
+  // "Draw to delete", above the page (every tab but Audio): on until pressed again; each box drawn takes out what is
+  // under it (Undo takes it back; Apply saves it in the book).
+  const eraseButton = el('button', { class: 'btn small design-erase', type: 'button', 'aria-pressed': 'false', html: icon('trash'),
+    title: 'Drag over boxes or lines on the page to delete them: whole boxes go, a part of a box is cut out of it' }, 'Draw to delete');
+  eraseButton.addEventListener('click', () => setEraseDraw(!eraseDraw));
+  function setEraseDraw(on) {
+    eraseDraw = on;
+    if (on) {
+      areaDrawing = false; orderRun = false; areaOrderMode = false; areaOrderCursor = null; mergeAreaMode = false; mergeMode = false;
+      mergePicked = []; pictureMode = false; rereadDraw = false; newTextArea = false; sel = -1;
+      if (!loaded.has(at) && !loading.has(at) && onPage) readPage(at, false); // (its words: a box is cut by its lines)
+    }
+    status.textContent = on ? 'Drag over what to delete: boxes all under it go, and a part of a box (some lines) is cut out of it. Draw as many as you need; press Draw to delete again to stop. Undo takes it back.' : '';
+    renderAll();
+  }
+  /** What is under the box drawn, taken out of the boxes of the page open. */
+  function eraseRect(rect) {
+    const d = mine();
+    if (!d?.areas?.length) { status.textContent = 'This page has no boxes to delete.'; return; }
+    const data = loaded.get(at);
+    const words = data?.width && data?.height ? (data.words || []).filter((w) => w.w > 0 && w.h > 0)
+      .map((w) => ({ x: w.x / data.width, y: w.y / data.height, w: w.w / data.width, h: w.h / data.height })) : null;
+    const got = cutAreas(d.areas, rect, words);
+    if (!got.deleted && !got.cut && !got.hidden) {
+      status.textContent = got.typed ? 'That box has text you typed: correct its text in the Text tab, or draw over all of it to delete it.'
+        : 'Nothing to delete there: draw over the boxes or lines to take out.';
+      return;
+    }
+    remember();
+    d.areas.splice(0, d.areas.length, ...got.areas);
+    sel = -1; areaOrderCursor = null; sentenceMergeOrder = [];
+    const count = (k, one, many) => (k ? `${k} ${k === 1 ? one : many}` : '');
+    status.textContent = `${[count(got.deleted, 'box deleted', 'boxes deleted'), count(got.cut, 'box cut: the lines under it are out', 'boxes cut: the lines under it are out'),
+      count(got.hidden, 'part marked “Don’t read” (×)', 'parts marked “Don’t read” (×)')].filter(Boolean).join('; ')}. Undo takes it back; Apply saves it in the book.`;
+  }
   const savingPages = new Set();
+  let settingBoxes = null; // (the pages that get boxes round their paragraphs now: Read all / next / previous pages)
   const work = el('span', { class: 'design-work', role: 'status', hidden: true });
   function renderWork() {
     const reading = [...loading].sort((x, y) => x - y), saving = [...savingPages].sort((x, y) => x - y);
@@ -371,13 +465,14 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     const others = reading.filter((n) => n !== at);
     if (others.length) parts.push(`Reading page${others.length > 1 ? 's' : ''} ${list(others)}`);
     if (saving.length) parts.push(`Saving the boxes of page${saving.length > 1 ? 's' : ''} ${list(saving)}`);
+    if (settingBoxes) parts.push(`Putting boxes round the paragraphs of ${settingBoxes.length} page${settingBoxes.length > 1 ? 's' : ''}`);
     work.hidden = !parts.length;
     work.replaceChildren(el('span', { class: 'design-work-spin', 'aria-hidden': 'true' }), `${parts.join(' · ')}…`);
     work.title = parts.length ? 'You can go to other pages meanwhile: each page keeps its own result.' : '';
     stage?.classList.toggle('reading', reading.includes(at));
   }
   const zoomBy = (amount) => { zoom = Math.max(50, Math.min(200, zoom + amount)); renderZoom(); };
-  const renderZoom = () => { pic.style.width = `${zoom}%`; zoomLabel.textContent = `${zoom}%`; };
+  const renderZoom = () => { pic.style.width = `${zoom}%`; zoomLabel.textContent = `${zoom}%`; if (sel >= 0 && node) drawFrames(); }; // (the × of the box chosen: as big at every zoom)
   let zoomAnchor = null; // (the point of the page being zoomed on: { fx, fy } of the page, and where and when the wheel last turned)
   const zoomAtPointer = (event) => {
     if (!event.ctrlKey || !pic.contains(event.target)) return;
@@ -402,13 +497,13 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   const setAreaDrawing = (on) => {
     areaDrawing = on;
     if (!on) orderRun = false;
-    if (on) { areaOrderMode = false; areaOrderCursor = null; mergeAreaMode = false; mergeMode = false; mergePicked = []; pictureMode = false; rereadDraw = false; }
+    if (on) { areaOrderMode = false; areaOrderCursor = null; mergeAreaMode = false; mergeMode = false; mergePicked = []; pictureMode = false; eraseDraw = false; rereadDraw = false; }
     status.textContent = on ? 'Draw boxes around the page areas in the order they should be read. Each box becomes one area.' : '';
     renderAll();
   };
   const setAreaOrder = (on) => {
     areaOrderMode = on; areaOrderCursor = null;
-    if (on) { areaDrawing = false; mergeAreaMode = false; mergeMode = false; mergePicked = []; pictureMode = false; }
+    if (on) { areaDrawing = false; mergeAreaMode = false; mergeMode = false; mergePicked = []; pictureMode = false; eraseDraw = false; }
     status.textContent = on ? 'Click the reference area, then click the areas in the order they should follow it. Press this icon again to finish.' : '';
     renderAll();
   };
@@ -614,7 +709,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   async function readForReview(n, jobs) {
     if (!onReadArea) { status.textContent = 'Reading a box again is not available for this book.'; return; }
     rereadingArea = true; rereadDraw = false;
-    areaDrawing = false; orderRun = false; areaOrderMode = false; mergeAreaMode = false; mergeMode = false; pictureMode = false;
+    areaDrawing = false; orderRun = false; areaOrderMode = false; mergeAreaMode = false; mergeMode = false; pictureMode = false; eraseDraw = false;
     areaReview = null;
     renderAll();
     const items = [];
@@ -736,7 +831,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   };
   const setRereadDraw = (on) => {
     rereadDraw = on;
-    if (on) { areaDrawing = false; orderRun = false; areaOrderMode = false; areaOrderCursor = null; mergeAreaMode = false; mergeMode = false; mergePicked = []; pictureMode = false; areaReview = null; }
+    if (on) { areaDrawing = false; orderRun = false; areaOrderMode = false; areaOrderCursor = null; mergeAreaMode = false; mergeMode = false; mergePicked = []; pictureMode = false; eraseDraw = false; areaReview = null; }
     status.textContent = on ? 'Drag a box around text to read it again (text that is missing, badly read, or new). Draw as many boxes as you need, then press Read boxes.' : '';
     renderAll();
   };
@@ -795,14 +890,14 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   const beginMergeArea = () => {
     const on = !mergeAreaMode;
     mergeAreaMode = on; pictureRect = null;
-    if (on) { areaDrawing = false; areaOrderMode = false; areaOrderCursor = null; mergeMode = false; mergePicked = []; pictureMode = false; }
+    if (on) { areaDrawing = false; areaOrderMode = false; areaOrderCursor = null; mergeMode = false; mergePicked = []; pictureMode = false; eraseDraw = false; }
     status.textContent = mergeAreaMode ? 'Drag around the areas to combine. Only overlapping or fully enclosed area boxes will be merged.' : '';
     renderAll();
   };
   const beginPicture = () => {
     if (pictureMode) { pictureMode = false; pictureRect = null; status.textContent = ''; renderAll(); return; }
     areaDrawing = false; areaOrderMode = false; mergeAreaMode = false;
-    pictureMode = true; pictureRect = null; pictureFile = null;
+    pictureMode = true; eraseDraw = false; pictureRect = null; pictureFile = null;
     status.textContent = 'Drag around the picture you want to replace.';
     renderAll();
   };
@@ -840,7 +935,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
   };
   const beginMergeChosen = () => {
     mergeMode = !mergeMode; mergePicked = [];
-    if (mergeMode) { areaDrawing = false; areaOrderMode = false; areaOrderCursor = null; mergeAreaMode = false; pictureMode = false; }
+    if (mergeMode) { areaDrawing = false; areaOrderMode = false; areaOrderCursor = null; mergeAreaMode = false; pictureMode = false; eraseDraw = false; }
     status.textContent = mergeMode ? 'Click the areas in the order you want to join them: each gets a number 1, 2, 3 … on the page. Then press Finish merge.' : '';
     renderAll();
   };
@@ -1400,6 +1495,18 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       const scopeLabel = scopeSelect.value === 'page' ? 'Read this page again' : 'Read selected pages again';
       items.push(action(readingAll ? 'Stop reading pages' : scopeLabel, readingAll ? () => { readingAll.cancel = true; } : readScopedPages,
         readingAll ? 'stop' : 'transcribe', { disabled: rereadingArea, title: 'Read the selected page scope with PDF text extraction or OCR', pressed: !!readingAll }));
+      if (built() && onSetBoxes) { // (many pages at once: boxes from the text the book has, in seconds)
+        const after = numbers.filter((n) => n > at), before = numbers.filter((n) => n < at);
+        const span = (pages) => (pages.length ? ` (${pages[0]}${pages.length > 1 ? `–${pages[pages.length - 1]}` : ''})` : '');
+        const busy = !!settingBoxes || !!readingAll || rereadingArea;
+        const note = 'puts a box round each paragraph, from the text the book has (a few seconds, no new OCR), and saves them. Boxes you changed there are replaced.';
+        items.push(action(settingBoxes ? 'Putting boxes…' : `Read all pages${span(numbers)}`, () => setBoxes(numbers, 'all pages'), 'books',
+          { disabled: busy, title: `Every page: ${note}` }));
+        items.push(action(`Read next pages${span(after)}`, () => setBoxes(after, 'the next pages'), 'right',
+          { disabled: busy || !after.length, title: `The pages after this one: ${note}` }));
+        items.push(action(`Read previous pages${span(before)}`, () => setBoxes(before, 'the previous pages'), 'left',
+          { disabled: busy || !before.length, title: `The pages before this one: ${note}` }));
+      }
       items.push(action(rereadingArea ? 'Reading…' : 'Read the selected area again', rereadSelectedArea, 'transcribe', {
         disabled: rereadingArea || sel < 0 || !onReadArea,
         title: sel < 0 ? 'First select an area: click its number in the list, or its box on the page' : 'Read the selected area with OCR again, then check the sentences found' }));
@@ -1435,7 +1542,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       if (onAnalyze) items.push(aiAskBox);
       toolNote.textContent = `${aiInfo?.ready
         ? 'AI layout suggestions use the OpenAI key configured in Admin → API.'
-        : 'To enable AI suggestions, configure OpenAI under Admin → API.'} “Read this page again” reads the page from the PDF text, or with OCR, and finds its areas again. “Read the selected area again” replaces that area’s text. Apply then saves it.`;
+        : 'To enable AI suggestions, configure OpenAI under Admin → API.'} “Read this page again” reads the page from the PDF text, or with OCR, and finds its areas again. “Read the selected area again” replaces that area’s text. Apply then saves it.${built() && onSetBoxes ? ' “Read all / next / previous pages” put a box round each paragraph of those pages in a few seconds, and save them.' : ''}`;
     } else if (activeToolTab === 'order') {
       if (ordering() || areaOrderMode) { // (a way of ordering is on: Done leaves it and applies the changes, with no question)
         items.push(action('Done: apply and stop ordering', () => {
@@ -1532,7 +1639,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
         title: recognitionClass() ? 'Speak: the words are typed into the text of the selected box' : 'This browser cannot take dictation: use Microsoft Edge or Google Chrome' }));
       items.push(action('Add a text area', () => {
         areaDrawing = true; newTextArea = true; editAreaText = true; areaOrderMode = false;
-        mergeAreaMode = false; pictureMode = false;
+        mergeAreaMode = false; pictureMode = false; eraseDraw = false;
         status.textContent = 'Draw a box around the missing text. Then type the text in the editor below.'; renderAll();
       }, 'plus', { pressed: newTextArea, title: 'Draw a box and enter its text' }));
       items.push(action('Move areas by reference', () => setAreaOrder(!areaOrderMode), 'grip', { pressed: areaOrderMode,
@@ -1577,6 +1684,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
             const expanded = node.classList.toggle('expanded'); e.currentTarget.setAttribute('aria-pressed', String(expanded));
             e.currentTarget.title = expanded ? 'Restore editor' : 'Maximize editor';
           } }, 'Maximize'),
+          eraseButton,
           work),
         stage, strip),
       el('aside', { class: 'design-controls' },
@@ -1731,6 +1839,35 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     history.push({ d, areas: structuredClone(d.areas), at: n, sel: n === at ? sel : -1, custom: d.custom, edited: d.edited });
     if (history.length > 30) history.shift();
     dirty.add(n);
+  }
+
+  // Many pages at once: a box round each paragraph of each, from the text the book has (no OCR: seconds), saved.
+  async function setBoxes(pages, what) {
+    if (!onSetBoxes || settingBoxes || !pages.length) return;
+    const span = pages.length === 1 ? `page ${pages[0]}` : `pages ${pages[0]}–${pages[pages.length - 1]}`;
+    if (!confirm(`Read ${what} (${span}) and put a box round each paragraph? Boxes you changed on these pages are replaced.`)) return;
+    settingBoxes = pages;
+    status.textContent = `Putting boxes round the paragraphs of ${span}…`;
+    renderToolPanel(); renderWork();
+    try {
+      const put = await onSetBoxes(pages);
+      for (const [k, areas] of Object.entries(put)) {
+        const n = Number(k), r = records.get(n);
+        if (r) Object.assign(r, { areas: structuredClone(areas), custom: true, edited: true });
+        else records.set(n, { areas: structuredClone(areas), custom: true, edited: true });
+        dirty.delete(n);
+      }
+      info.pageAreas = { ...(info.pageAreas || {}), ...structuredClone(put) };
+      if (Object.hasOwn(put, String(at))) sel = -1;
+      const count = Object.keys(put).length, none = pages.length - count;
+      status.textContent = `Boxes put on ${count} page${count === 1 ? '' : 's'} from the book’s text, and saved (no new OCR).${none
+        ? ` ${none} page${none === 1 ? ' has' : 's have'} no text to put boxes round.` : ''}`;
+    } catch (err) {
+      status.textContent = `The boxes could not be put: ${err.message}`;
+    } finally {
+      settingBoxes = null;
+      if (node.isConnected) { renderWork(); renderAll(); }
+    }
   }
 
   async function readScopedPages(pageOverride = null) {
@@ -1929,6 +2066,10 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     renderApply();
     renderAI();
     renderToolPanel();
+    eraseButton.setAttribute('aria-pressed', String(eraseDraw));
+    eraseButton.disabled = activeToolTab === 'audio';
+    eraseButton.textContent = ''; eraseButton.insertAdjacentHTML('beforeend', icon('trash')); eraseButton.append(eraseDraw ? 'Stop deleting' : 'Draw to delete');
+    stage.classList.toggle('erasing', eraseDraw);
     areaOrderHint.hidden = !(areaDrawing || areaOrderMode);
     if (ordering()) areaOrderHint.textContent = 'Drag a rectangle over the boxes to number. They are numbered top to bottom, then ' + (rtlBook ? 'right to left' : 'left to right') + ', from the smallest number among them.';
     else if (areaDrawing) areaOrderHint.textContent = 'Drag over each paragraph or page section. Boxes are numbered in the order you draw them.';
@@ -2026,8 +2167,15 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
         svg('circle', { r: 14 }), svg('text', { dy: '0.35em' }, String.fromCharCode(65 + (i % 26)))))));
     const currentRect = drag?.mode === 'special' ? drag.rect : null;
     const drawn = currentRect || pictureRect;
-    if (drawn) overlays.push(svg('rect', { class: 'layout-special-area', x: drawn.x * WIDE, y: drawn.y * tall,
+    if (drawn) overlays.push(svg('rect', { class: `layout-special-area${drag?.special === 'erase' ? ' erase' : ''}`, x: drawn.x * WIDE, y: drawn.y * tall,
       width: drawn.w * WIDE, height: drawn.h * tall, 'pointer-events': 'none' }));
+    const chosenBox = showBoxes && activeToolTab !== 'audio' && !eraseDraw && !drag && sel >= 0 ? d?.areas?.[sel] : null;
+    if (chosenBox) { // (its red ×, outside its top right corner: a tap deletes it; about 26px on the screen at every zoom)
+      const k = Math.max(1, WIDE / (pic.getBoundingClientRect().width || WIDE));
+      const cx = Math.min(WIDE - 14 * k, (chosenBox.x + chosenBox.w) * WIDE + 22 * k), cy = Math.max(14 * k, chosenBox.y * tall - 22 * k);
+      overlays.push(svg('g', { class: 'layout-area-delete', 'data-del': String(sel), transform: `translate(${cx} ${cy}) scale(${k})` },
+        svg('title', {}, 'Delete this box'), svg('circle', { r: 13 }), svg('text', { dy: '0.35em' }, '×')));
+    }
     const size = buttonSize || data;
     if (activeToolTab === 'audio' && size && audioButtons.length) {
       const picked = chosen();
@@ -2345,8 +2493,15 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       e.preventDefault();
       return;
     }
-    if (pictureMode || mergeAreaMode || rereadDraw || ordering()) {
-      const special = rereadDraw ? 'reread' : pictureMode ? 'picture' : ordering() ? 'order' : 'merge';
+    const del = e.target.closest('[data-del]');
+    if (del && sel >= 0 && !eraseDraw) { // (the red × of the box chosen: it is deleted, as Delete does)
+      const n = sel + 1;
+      remove(sel);
+      status.textContent = `Box ${n} deleted. Undo brings it back; Apply saves it in the book.`;
+      e.preventDefault(); return;
+    }
+    if (eraseDraw || pictureMode || mergeAreaMode || rereadDraw || ordering()) {
+      const special = eraseDraw ? 'erase' : rereadDraw ? 'reread' : pictureMode ? 'picture' : ordering() ? 'order' : 'merge';
       drag = { mode: 'special', special, from: p, rect: null };
     } else if (areaDrawing) {
       sel = -1;
@@ -2421,6 +2576,8 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       if (special === 'picture') {
         pictureRect = rect; pictureMode = false;
         status.textContent = 'Choose a replacement image in the Pictures tab, then replace it here.';
+      } else if (special === 'erase') {
+        eraseRect(rect);
       } else if (special === 'reread') {
         rereadBoxes.push(rect);
         status.textContent = `${rereadBoxes.length} box${rereadBoxes.length === 1 ? '' : 'es'} drawn. Draw another, or press Read ${rereadBoxes.length === 1 ? 'box' : 'boxes'} (OCR).`;

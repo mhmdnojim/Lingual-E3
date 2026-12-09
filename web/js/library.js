@@ -1493,6 +1493,16 @@ export class Library {
     const pageMade = new Map();
     const version = (k) => pageMade.get(Number(k)) ?? madeAt;
     const allMade = () => { madeAt = book.updated; pageMade.clear(); };
+    // The boxes of the pages as the server has them: a save sends only the pages changed (a big book has boxes on every
+    // page: sent again each time, they took seconds on a slow connection).
+    let serverAreas = structuredClone(info.pageAreas || {});
+    const saveDesigns = async (designs, pageAreas, more = {}) => {
+      const changed = {};
+      for (const [k, areas] of Object.entries(pageAreas)) if (JSON.stringify(areas) !== JSON.stringify(serverAreas[k])) changed[k] = areas;
+      for (const k of Object.keys(serverAreas)) if (!Object.hasOwn(pageAreas, k)) changed[k] = null;
+      await api('PUT', `/api/books/${book.id}/designs`, { designs, pageAreasChanged: changed, ...more });
+      serverAreas = structuredClone(pageAreas);
+    };
     // The steps are one panel: when the book is made, "Next" slides on to its audio and video (not for the reader's own editing).
     const wizardFlow = !returnToReader && steps;
     layoutNode = designEditor({
@@ -1504,7 +1514,13 @@ export class Library {
       // A page opened that had no boxes of its own: its boxes saved. The page is not made again: its boxes were found
       // from the text the book already has (made again, a scanned page would be read with OCR: a minute or two).
       onApplyPage: async (pageN, designs, pageAreas) => {
-        await api('PUT', `/api/books/${book.id}/designs`, { designs, pageAreas });
+        await saveDesigns(designs, pageAreas, { auto: [pageN] });
+      },
+      // Boxes around the paragraphs of these pages, from the text the book has (no new reading: seconds): {page: areas}.
+      onSetBoxes: async (pages) => {
+        const put = (await api('POST', `/api/books/${book.id}/boxes`, { pages })).pageAreas || {};
+        Object.assign(serverAreas, structuredClone(put));
+        return put;
       },
       info, first: n, pageKey: book.id, aiInfo, dictationLanguage: DICTATION[options?.language] || 'en-US', rtlBook: ['ar', 'fa', 'ur', 'he'].includes(options?.language),
       // small: the strip of pages under the page (a finished book's thumbnails: about 15 KB, not the page's 250 KB).
@@ -1551,7 +1567,7 @@ export class Library {
       onNewAudio: ({ page, sentences, host }) => this.app.recordings.createFromLayout({ book, page, sentences, host }),
       // pages: only these pages are made again (a finished book); null: the whole book.
       onSave: async (designs, pageAreas, reportProgress, pages = null) => {
-        await api('PUT', `/api/books/${book.id}/designs`, { designs, pageAreas });
+        await saveDesigns(designs, pageAreas);
         if (pages && book.status === 'ready') {
           await this.makePages(book, pages, reportProgress);
           for (const k of pages) pageMade.set(Number(k), book.updated);

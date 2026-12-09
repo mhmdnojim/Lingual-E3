@@ -464,9 +464,23 @@ def plan(saved):
     for d in saved.get('designs', []):
         for n in d['pages']:
             out[n] = d['areas'] or None
+    auto = {int(n) for n in saved.get('auto') or []}
     for n, areas in saved.get('pageAreas', {}).items():
+        if int(n) in auto:
+            continue  # (boxes the app put around the paragraphs the page had: it is read as before, its words all kept)
         # [] is deliberate: a reviewed page with no readable paragraphs.
         out[int(n)] = [{**a, 'strict': True} for a in areas]
+    return out
+
+
+def clean_areas(areas):
+    """These areas as they are kept (rounded, checked); one too small or not right is left out."""
+    out = []
+    for a in areas:
+        try:
+            out.append(_area(a))
+        except ValueError:
+            pass
     return out
 
 

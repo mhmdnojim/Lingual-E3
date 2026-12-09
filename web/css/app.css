@@ -1438,10 +1438,14 @@ svg.framed .handle[data-h="10"], svg.framed .handle[data-h="01"] { cursor: nesw-
 .layout-ocr-review .form-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .design-strip { display: flex; gap: 6px; align-items: end; min-height: 104px; margin-top: 8px; padding: 8px 2px; overflow-x: auto; border-top: 1px solid var(--line); } /* (a box that scrolls: else squeezed) */
 .design-strip .hint { flex: none; align-self: center; margin: 0 4px 0 0; }
-.design-thumb { flex: none; display: grid; justify-items: center; gap: 2px; padding: 3px; border: 2px solid transparent; border-radius: 6px; background: none; color: var(--muted); font-size: 11.5px; cursor: pointer; }
+.design-thumb { flex: none; display: grid; justify-items: center; gap: 2px; padding: 3px; border: 2px solid transparent; border-radius: 6px; background: none; color: var(--muted); font-size: 11.5px; cursor: pointer; opacity: .55; transition: opacity .15s; }
+.design-thumb:hover, .design-thumb:focus-visible { opacity: 1; }
 .design-thumb img { display: block; width: 54px; height: auto; border-radius: 3px; background: var(--surface-3); }
-.design-thumb[aria-current="page"] { border: 3px solid var(--focus); padding: 2px; background: color-mix(in srgb, var(--focus) 28%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 35%, transparent), 0 2px 10px rgb(0 0 0 / .35); color: var(--text); }
-.design-thumb[aria-current="page"] span { padding: 0 7px; border-radius: 999px; background: var(--focus); color: #fff; font-weight: 700; }
+/* The page open: bigger, framed, lit, named ("Page 73"); the others faded. */
+.design-thumb[aria-current="page"] { opacity: 1; margin: 0 6px; border: 3px solid var(--focus); padding: 2px; background: color-mix(in srgb, var(--focus) 32%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--focus) 45%, transparent), 0 4px 16px rgb(0 0 0 / .5); color: var(--text); }
+.design-thumb[aria-current="page"] img { width: 66px; outline: 2px solid #fff; }
+.design-thumb[aria-current="page"] span { padding: 1px 8px; border-radius: 999px; background: var(--focus); color: #fff; font-size: 12.5px; font-weight: 700; }
+.design-thumb[aria-current="page"] span::before { content: 'Page '; }
 /* Full page OCR and paragraph editor (js/designs.js): keep navigation above the page, the book
    in its own scroll area, and editing controls in the right-hand pane. */
 .dialog:has(.design-editor) { width: min(1800px, 98vw); height: 94vh; max-width: none; max-height: none; overflow: hidden; overflow: clip; } /* (clip: nothing can scroll its title and × out of sight) */
@@ -1465,7 +1469,7 @@ svg.framed .handle[data-h="10"], svg.framed .handle[data-h="01"] { cursor: nesw-
 .design-editor svg.framed.big { flex: none; width: 100%; max-width: none; max-height: none; border-radius: 2px; }
 .design-controls { min-width: 0; min-height: 0; overflow: auto; padding: 12px; border-left: 1px solid var(--line); }
 .design-controls .design-areas { max-height: min(36vh, 440px); }
-.design-editor .design-strip { min-height: 100px; max-height: 120px; margin: 0; padding: 6px 8px; overflow-x: auto; overflow-y: hidden; }
+.design-editor .design-strip { min-height: 100px; max-height: 140px; margin: 0; padding: 8px 10px; overflow-x: auto; overflow-y: hidden; }
 .file-drop { margin: 8px 0; padding: 12px; border: 2px dashed var(--line); border-radius: 10px; background: var(--surface-2); transition: border-color .15s, background .15s; }
 .file-drop.drag-over { border-color: var(--focus); background: var(--accent-soft); }
 .file-drop .field { margin: 0; }
@@ -1943,6 +1947,14 @@ svg.framed.big.over-marker, svg.framed.big.over-marker .frame { cursor: grab; }
 .layout-play-marker circle.layout-play-ring { fill: none; stroke: var(--focus); stroke-width: 4; }
 .layout-play-delete circle { fill: #dc2626; stroke: #fff; stroke-width: 2.5; }
 .layout-play-delete text { fill: #fff; font: bold 19px system-ui, sans-serif; text-anchor: middle; }
+/* Deleting boxes: the red × of the box chosen; "Draw to delete" (its button red while on, the box drawn red). */
+.layout-area-delete { cursor: pointer; }
+.layout-area-delete circle { fill: #dc2626; stroke: #fff; stroke-width: 2.5; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .4)); }
+.layout-area-delete:hover circle { fill: #b91c1c; }
+.layout-area-delete text { fill: #fff; font: bold 21px system-ui, sans-serif; text-anchor: middle; pointer-events: none; }
+.layout-special-area.erase { fill: rgba(220, 38, 38, .18); stroke: #dc2626; }
+.design-stage.erasing svg.framed { cursor: crosshair; }
+.design-erase[aria-pressed="true"] { background: #dc2626; border-color: #dc2626; color: #fff; }
 .layout-audio-step .btn { font-weight: 600; border-width: 1.5px; }
 .layout-audio-step .media-add-files, .layout-audio-step .media-add-files:hover { background: #2563eb; border-color: #2563eb; color: #fff; }
 .layout-audio-step .media-add-folder { border-color: #2563eb; color: #60a5fa; background: color-mix(in srgb, #2563eb 14%, transparent); }
@@ -2174,6 +2186,11 @@ body.off-public_books :is(.add-who, .share-toggle, .share-box) { display: none !
 .dialog:has(.wizard) .dialog-head { position: relative; z-index: 3; background: var(--surface, inherit); }
 .dialog:has(.wizard) .dialog-body { display: block; height: calc(100% - 48px); max-height: none; overflow: hidden; overflow: clip; }
 .dialog:has(.wizard) #md-body { height: 100%; min-height: 0; }
+/* The title bar (about 55px; taller when its title wraps) and the body below it share the window's height: the body
+   was as tall as the whole window, so its bottom (the strip of pages) was out of sight. */
+.dialog[open]:is(:has(.design-editor), :has(.wizard)) { display: flex; flex-direction: column; }
+.dialog[open]:is(:has(.design-editor), :has(.wizard)) > .dialog-head { flex: none; }
+.dialog[open]:is(:has(.design-editor), :has(.wizard)) > #md-body { flex: 1 1 0; height: auto; min-height: 0; }
 .wizard { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .wizard > .wizard-steps { flex: 0 0 auto; justify-content: center; margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .wizard-view { flex: 1 1 auto; min-height: 0; overflow: hidden; position: relative; }

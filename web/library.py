@@ -929,7 +929,7 @@ def designs_info(b):
     if not saved:
         return None
     return {'designs': saved['designs'], 'other': saved['other'], 'pages': [i + 1 for i in chosen],
-            'pageAreas': saved.get('pageAreas', {}), 'token': saved['token']}
+            'pageAreas': saved.get('pageAreas', {}), 'auto': saved.get('auto') or [], 'token': saved['token']}
 
 
 def save_designs(b, raw):
@@ -941,14 +941,32 @@ def save_designs(b, raw):
     saved = _designs_for(b, options, total)
     if not saved:
         raise LibraryError('The designs of the pages are not found yet: make a sample first.')
+    changes = raw.get('pageAreasChanged') if isinstance(raw, dict) else None
     try:
         found, other = designs.clean(raw.get('designs') if isinstance(raw, dict) else None, [i + 1 for i in chosen])
-        overrides = designs.clean_page_areas(raw.get('pageAreas', saved.get('pageAreas', {})), [i + 1 for i in chosen])
+        if isinstance(changes, dict):  # (only the pages changed: {page: its boxes, or None: none of its own}; a big book's
+            # boxes of every page are not sent again on a slow connection)
+            areas = dict(saved.get('pageAreas', {}))
+            for k, v in changes.items():
+                if v is None:
+                    areas.pop(str(k), None)
+                else:
+                    areas[str(k)] = v
+        else:
+            areas = raw.get('pageAreas', saved.get('pageAreas', {}))
+        overrides = designs.clean_page_areas(areas, [i + 1 for i in chosen])
     except ValueError as e:
         raise LibraryError(str(e))
+    # The boxes the app put (around a page's paragraphs): still its own while they are as it put them; changed by the
+    # owner, the owner's. 'auto': [pages] in raw: boxes the window put on pages opened (also the app's).
+    before = saved.get('pageAreas', {})
+    auto = {int(n) for n in saved.get('auto') or [] if overrides.get(str(n)) is not None and overrides.get(str(n)) == before.get(str(n))}
+    asked = raw.get('auto') if isinstance(raw, dict) else None
+    if isinstance(asked, list):
+        auto |= {int(n) for n in asked if isinstance(n, int) and str(n) in overrides}
     designs.save(_designs_path(b['id']), {**saved, 'designs': found, 'other': other,
-                                        'pageAreas': overrides, 'checked': True})
-    return designs_info(b)
+                                        'pageAreas': overrides, 'auto': sorted(auto), 'checked': True})
+    return {'ok': True} if isinstance(changes, dict) else designs_info(b)  # (the changes only: a short answer too)
 
 
 def design_picture(bid, n, large=False):
@@ -1023,6 +1041,60 @@ def _layout_sentence_records(doc, dx=0, dy=0):
     return result
 
 
+def _boxes_of(doc, w, h):
+    """One box around each paragraph of a page's text (doc; the page w × h), as boxes are kept; [] if it has none."""
+    if not doc or not doc.get('blocks') or not doc.get('words'):
+        return []
+    return designs.clean_areas(designs.paragraph_areas(doc, w, h))
+
+
+def set_page_boxes(b, pages=None, replace=True, sizes=None):
+    """Put a box around each paragraph of these source pages (numbers from 1; None: every page), from the text the book
+    has (no OCR: a few seconds for a whole book), kept as their boxes, marked as made by the app ('auto': a whole book
+    made again reads those pages as before). replace=False: a page whose boxes the owner changed keeps them. sizes:
+    {book page: (w, h)} (else from the book). The boxes put: {page: areas}."""
+    if b['status'] != 'ready' or b['kind'] not in ('pdf', 'images'):
+        raise LibraryError('Only the pages of a finished PDF or photo book have boxes to set.')
+    options = _options(b)
+    chosen, total = _selection(b, options)
+    saved = _designs_for(b, options, total)
+    if not saved:
+        return {}
+    if sizes is None:
+        sizes = {int(p['n']): (p['w'], p['h']) for p in _pages(b)}
+    numbers = [i + 1 for i in chosen]
+    if pages is not None:
+        try:
+            asked = {int(n) for n in pages}
+        except (TypeError, ValueError):
+            raise LibraryError('Choose valid page numbers.')
+        numbers = [n for n in numbers if n in asked]
+    page_areas = dict(saved.get('pageAreas') or {})
+    auto = {int(n) for n in saved.get('auto') or []}
+    put = {}
+    for n in numbers:
+        if not replace and str(n) in page_areas and n not in auto:
+            continue  # (the owner's boxes)
+        k = chosen.index(n - 1) + 1  # (its number in the book)
+        areas = _boxes_of(text_doc(b['id'], k), *sizes[k]) if k in sizes else []
+        if areas:
+            page_areas[str(n)] = put[str(n)] = areas
+            auto.add(n)
+    if put:
+        designs.save(_designs_path(b['id']), {**saved, 'pageAreas': page_areas, 'auto': sorted(auto)})
+    return put
+
+
+def _boxes_when_made(bid, pages=None):
+    """After pages are made: the boxes of those without boxes of the owner (never a reason for the making to fail)."""
+    try:
+        b = get(bid)
+        if b and b['status'] == 'ready' and b['kind'] in ('pdf', 'images'):
+            set_page_boxes(b, pages, replace=False)
+    except Exception:  # noqa: BLE001 (the boxes are found again when the page is opened)
+        pass
+
+
 def review_layout(b, n, fresh=False):
     """Read one selected source page on demand; never rebuild the book or its edits.
     fresh: read it again from the PDF or photo (its text, or OCR), not what the book has."""
@@ -1046,7 +1118,7 @@ def review_layout(b, n, fresh=False):
                 # No boxes of its own: one box around each paragraph the page has in the book (corrected in the reader or
                 # not), in reading order: they fit its text at once. (Not the boxes of its design: those were drawn on
                 # another page of the design, and do not fit this one.)
-                areas = designs.paragraph_areas(doc, img.width, img.height)
+                areas = _boxes_of(doc, img.width, img.height) or None
             if areas is None:
                 areas = (design or {}).get('areas') or []
             if not areas and doc.get('words'):
@@ -1284,6 +1356,8 @@ def _make(bid):
     db.run("UPDATE books SET status = 'ready', error = '', pages = ?, bytes = ?, updated = ?, "
            "visibility = CASE WHEN share_when_ready = 1 THEN 'public' ELSE visibility END, share_when_ready = 0 WHERE id = ?",
            (json.dumps(meta), size, int(time.time()), bid))
+    _set_job(bid, stage='Putting boxes around the paragraphs of the pages…')
+    _boxes_when_made(bid)  # (every page opens in the page layouts with its boxes)
     _set_job(bid, state='done', stage='Ready', done=len(meta), total=len(meta))
 
 
@@ -1340,6 +1414,7 @@ def _make_pages(bid, wanted):
         shutil.rmtree(build, ignore_errors=True)
     size = sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(folder(bid)) for f in fs)
     db.run("UPDATE books SET pages = ?, bytes = ?, updated = ? WHERE id = ?", (json.dumps(meta), size, int(time.time()), bid))
+    _boxes_when_made(bid, wanted)  # (pages without boxes of the owner: around their new paragraphs)
     _set_job(bid, state='done', stage='Ready', done=len(indices), total=len(indices))
 
 

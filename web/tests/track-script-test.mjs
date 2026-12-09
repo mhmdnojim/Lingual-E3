@@ -69,6 +69,7 @@ try {
   assert.deepEqual(await page.$$eval('.cue-all li', (li) => li.map((x) => x.textContent)), ['Track 2.01p. 1', 'Track 2.02no pagePut it on this page']);
   await page.$eval('.cue-all-loose > button', (b) => b.click());
   await page.waitForFunction(() => document.querySelector('#pl-title')?.textContent === 'Track 2.02', { timeout: 5000 });
+  await page.waitForSelector('.cue-all-put', { timeout: 5000 }); // (the list is drawn again for the track played: those on no page come with the server's answer)
   await page.$eval('.cue-all-put', (b) => b.click());
   await page.waitForFunction(() => document.querySelectorAll('.page .hs-audio').length === 2, { timeout: 10000 });
   const on1 = (await api('GET', `/api/books/${book.id}`)).data.pages[0].a.map((a) => [a.title, !!a.manual]);

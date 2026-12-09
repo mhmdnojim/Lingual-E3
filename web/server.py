@@ -186,7 +186,7 @@ API_WORD = re.compile(r'^/api/words/(w[0-9a-f]{12})$')
 API_WORD_CATEGORY = re.compile(r'^/api/words/categories(?:/(def|common|c[0-9a-f]{8}))?$')
 API_JOB = re.compile(r'^/api/jobs/([0-9a-f]{12})$')
 API_BOOK = re.compile(r'^/api/books/(\w{1,20})$')
-API_BOOK_PART = re.compile(r'^/api/books/(L[0-9a-f]{10})/(source|make|job|report|preview|layouts|designs|layout|layout-ai|pictures|tracks|buttons|contents)(?:/([\w-]{1,20}))?$')
+API_BOOK_PART = re.compile(r'^/api/books/(L[0-9a-f]{10})/(source|make|job|report|preview|layouts|designs|boxes|layout|layout-ai|pictures|tracks|buttons|contents)(?:/([\w-]{1,20}))?$')
 LIB_PDF = re.compile(r'^/lib/(L[0-9a-f]{10})/book\.pdf$')
 API_ADMIN_BOOK = re.compile(r'^/api/admin/books/(L[0-9a-f]{10})$')
 API_BRANCH = re.compile(r'^/api/branches(?:/(\d{1,9})(/copy)?)?$')
@@ -1313,6 +1313,14 @@ class Handler(SimpleHTTPRequestHandler):
                 if body is None:
                     return None
                 return self.send_json(library.save_designs(b, body))
+            if part == 'boxes' and method == 'POST':  # (boxes around the paragraphs of these pages, from the book's text)
+                body = self.read_body()
+                if body is None:
+                    return None
+                pages = body.get('pages') if isinstance(body, dict) else None
+                if pages is not None and not isinstance(pages, list):
+                    raise library.LibraryError('Choose valid page numbers.')
+                return self.send_json({'pageAreas': library.set_page_boxes(b, pages)})
             if part == 'layout' and method == 'POST':
                 number = m.group(3) or ''
                 if not number.isdigit():
