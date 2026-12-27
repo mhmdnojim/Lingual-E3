@@ -860,6 +860,12 @@ export class TextEditor {
 
   start({ returnToLayout = null, initialTool = null } = {}) {
     if (this.active || !this.allowed()) return;
+    const asking = this.app.views.filter((v) => v.checking); // (the page was shown from this device: are its words still right?)
+    if (asking.length) {
+      Promise.race([Promise.all(asking.map((v) => v.fresh)), new Promise((ok) => { setTimeout(ok, 6000); })])
+        .then(() => { asking.forEach((v) => { v.checking = false; }); this.start({ returnToLayout, initialTool }); });
+      return;
+    }
     this.returnToLayout = returnToLayout;
     $('#edit-done').innerHTML = `${icon('check')}${returnToLayout ? 'Return to page layouts' : 'Done'}`;
     $('#edit-done').title = returnToLayout ? 'Finish correcting and return to the page layout editor' : 'Finish correcting (E)';

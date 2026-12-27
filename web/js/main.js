@@ -13,10 +13,11 @@ import { Words } from './words.js';
 import { Contents } from './contents.js';
 import { Breakdown } from './breakdown.js';
 import { offlineLock } from './offline-lock.js';
+import { kept, Keeper } from './keep.js';
 import { Assistant } from './assistant.js';
 
 const RATIO = 1984 / 2496;
-const NEEDS_API = 46; // server features this page needs (API_VERSION in web/server.py)
+const NEEDS_API = 47; // server features this page needs (API_VERSION in web/server.py)
 const CHUNK_UNITS = 10; // sentences (or clauses) read in one go, for a smooth flow
 const CHUNK_CHARS = 1500;
 const MODES = ['sentence', 'clause', 'word', 'off'];
@@ -30,8 +31,18 @@ window.fetch = async (...args) => {
   if (r.status === 401 && (await r.clone().json().catch(() => ({}))).login) {
     location.href = `/web/login.html?next=${encodeURIComponent(location.pathname)}`;
   }
+  await keptNoMore(args);
   return r;
 };
+
+/** Something of a book was changed: what this device keeps of it is not right any more (its pictures have addresses of their own). */
+async function keptNoMore([what, how]) {
+  if (!how?.method || how.method === 'GET' || !kept.on) return;
+  const m = String(what?.url || what).match(/\/api\/(text|books|ocr-region|ai-read)\/(L[0-9a-f]{10})(\/p\d{1,4})?/);
+  if (!m) return;
+  if (m[1] === 'text' && m[3]) await kept.drop(`/api/text/${m[2]}${m[3]}`);
+  else if (m[1] === 'books') await kept.dropBook(m[2], (u) => !/^\/api\/(text|books)\//.test(u.pathname));
+}
 
 /** The phone's layout (js/device.js: automatic, or chosen in the Screen tab; app.css follows it). */
 const isPhone = () => (window.linguaDevice ? window.linguaDevice.isPhone() : matchMedia('(max-width: 700px)').matches);
@@ -46,6 +57,13 @@ const NO_CHINESE_VOICE = 'No Chinese voice on this device: the Chinese cannot be
   + 'or add Chinese to the speech of the device (Windows: Settings → Time & language → Speech; Android: Text-to-speech output; '
   + 'iPhone and iPad: Accessibility → Spoken Content → Voices).';
 
+/** The website's own voices in a list of voices: they read in every browser, also one without voices. */
+function websiteGroup(language, current) {
+  const list = speech.websiteVoicesFor(language);
+  return list.length ? el('optgroup', { label: 'Website voices — work in every browser (internet)' },
+    ...list.map((v) => el('option', { value: v.voiceURI, selected: v.voiceURI === current?.voiceURI }, `${v.name}${v.lang && v.lang !== language ? ` (${v.lang})` : ''}`))) : '';
+}
+
 /** The English and Chinese voice lists of the settings, best first, and a hint about them. */
 function fillVoices(sel, zhSel, recordings = null) {
   const short = (v) => v.name.replace(/^Microsoft /, '').replace(/ - (English|Chinese).*$/, '');
@@ -57,12 +75,15 @@ function fillVoices(sel, zhSel, recordings = null) {
         return matching.length ? el('optgroup', { label: local ? 'Device voices — offline' : 'Online voices' },
           ...matching.map((v) => el('option', { value: v.voiceURI, selected: v === current }, label(v)))) : null;
       }).filter(Boolean)
-      : [el('option', { value: '' }, none)]));
+      : speech.websiteVoicesFor(language).length ? [] : [el('option', { value: '' }, none)]), websiteGroup(language, current));
   };
   fill(sel, 'en', `No English voice on this device (${speech.describeVoices()})`, (v) => `${short(v)} (${v.lang}) · ${recordings?.voiceAvailability(v).label || (v.localService ? 'offline on device' : 'checking')}`);
   fill(zhSel, 'zh', `No Chinese voice on this device (${speech.describeVoices()})`, (v) => `${short(v)} · ${CHINESE_KINDS[chineseKind(v)]} (${v.lang})`);
   const zh = speech.currentVoice('zh');
-  $('#voice-hint').textContent = !zh
+  const here = speech.currentVoice('en');
+  $('#voice-hint').textContent = here?.website
+    ? 'The website’s voice reads: it works in every browser and phone, and needs internet the first time a sentence is read. To use a voice of this device, choose it in the list.'
+    : !zh
     ? 'No Chinese voice: Chinese cannot be read well. Open this app in Microsoft Edge (natural Chinese voices), or add Chinese in the Windows Settings: Time & language → Speech.'
     : chineseKind(zh) !== 'mandarin'
       ? `${short(zh)} does not speak standard Mandarin. Choose a voice marked “Mandarin” for the pronunciation of the book.`
@@ -91,6 +112,19 @@ class Reader {
     this.told = new Set(); // what was told already in this reading (tellOnce)
     $('#reading-stop').addEventListener('click', () => this.stop());
     $('#reading-toggle').addEventListener('click', () => this.toggle());
+    // "No sound?" (phones): a device can say it is speaking and make no sound. The website's voice then.
+    $('#reading-nosound').addEventListener('click', () => {
+      speech.readByWebsite();
+      toast('Now the website’s voice reads. You can change it in Settings → Voice.', 5000);
+      const item = this.queue[this.pos];
+      if (!item) return;
+      speech.stop();
+      this.ticket++;
+      this.state = 'playing';
+      this.phase = null;
+      this.held = false;
+      this.speakFrom(this.pos, item.unit.a);
+    });
   }
 
   get busy() { return this.state !== 'idle'; }
@@ -131,9 +165,14 @@ class Reader {
     this.state = 'playing';
     this.saidTrProblem = false;
     this.told = new Set();
+    this.deviceReads = store.get('deviceReads', 0); // (how often this phone read by itself: then "No sound?" is not shown any more)
+    if (speech.phone && !speech.byWebsite('', 'en')) store.set('deviceReads', this.deviceReads + 1);
     if (fromPage) this.app.showTab('text');
     this.next(fromPage);
   }
+
+  /** Show "No sound?" beside Pause? (The first times a phone reads with its own voice.) */
+  get maySilent() { return speech.phone && this.state === 'playing' && this.deviceReads < 5 && !speech.byWebsite('', 'en'); }
 
   next(center = true) {
     if (this.pos >= this.queue.length) { this.stop(); return; }
@@ -163,10 +202,37 @@ class Reader {
     if (!text) { goOn(); return; }
     const spoken = speech.speakTranslation(text, t.lang, {
       onEnd: goOn,
-      onError: (e) => { this.trProblem(`The ${t.name} voice stopped (${e.error || 'error'}).`); goOn(); },
+      onWait: () => this.waiting(),
+      onStart: () => this.app.readingChanged(this.state, `${t.name || 'Translation'} · ${this.label()}`),
+      onError: (e) => { this.trProblem(e.message || `The ${t.name} voice stopped (${e.error || 'error'}).`); goOn(); },
       onFallback: (v) => { if (!this.saidOffline) toast(`No internet: reading with ${v.name}`); this.saidOffline = true; },
     });
     if (!spoken) { this.trProblem(`No voice on this device reads ${t.name}. Choose another browser (Microsoft Edge has most languages).`); goOn(); }
+  }
+
+  /** The website's voice has to be fetched first: say so in the bar. */
+  waiting() { this.app.readingChanged(this.state, 'Getting the voice…', true); }
+
+  /**
+   * The words of a sentence as they are said, from word `from`: {text, starts: where each word
+   * begins in it}. Every sentence (and heading) ends with a stop, so the voice makes its normal
+   * short pause (a Chinese one after Chinese: the Chinese voice would read "." after 。).
+   */
+  sayable(item, from = item.unit.a) {
+    const sp = item.view.text.speech(Math.max(item.unit.a, from), item.unit.b);
+    if (!sp.text) return { text: '', starts: [] };
+    return { starts: sp.starts, text: /[.!?;:…。！？；：]["'”’)\]）」』》]*$/.test(sp.text) || item.unit.mode !== 'sentence' ? sp.text
+      : `${sp.text}${/[㐀-鿿]$/u.test(sp.text) ? '。' : '.'}` };
+  }
+
+  /** The website reads: get the next sentences (and translations) ready while this one is read. */
+  async prepareNext(pos) {
+    const ticket = this.ticket, tr = this.trOrder !== 'off' ? this.app.translator : null;
+    for (const item of this.queue.slice(tr ? pos : pos + 1, pos + 4)) {
+      if (ticket !== this.ticket || this.state !== 'playing' || !item.view.text) return;
+      speech.prepare(this.sayable(item).text);
+      if (tr) await tr.textFor(item.view, item.unit).then((text) => { speech.prepareTranslation(text, tr.lang); }, () => {});
+    }
   }
 
   /** Tell once per reading why a translation was not read (the sentences go on). */
@@ -183,13 +249,15 @@ class Reader {
    * CHUNK_UNITS units of the same page are therefore spoken in one go; the voice's word
    * positions tell which sentence is being read, so the highlight still moves along.
    * One unit at a time is used when a pause between sentences is wanted, when sentences are
-   * repeated, when their translations are read too, in word mode, and for voices that do not
-   * report word positions.
+   * repeated, when their translations are read too, in word mode, for voices that do not report
+   * word positions, and for the website's voice (a sentence made once is kept, and the next ones are
+   * fetched while this one is read).
    */
   speakFrom(pos, from) {
     const first = this.queue[pos];
     const view = first.view, text0 = view.text;
-    const single = first.unit.mode === 'word' || Number(settings.gap) > 0 || repeatTimes() !== 1 || !speech.reportsWords()
+    const website = speech.byWebsite(this.sayable(first, from).text);
+    const single = website || first.unit.mode === 'word' || Number(settings.gap) > 0 || repeatTimes() !== 1 || !speech.reportsWords()
       || this.trOrder !== 'off';
     const parts = []; // [{k: queue index, at: start in the spoken text}]
     const starts = []; // word start positions in the spoken text
@@ -197,17 +265,14 @@ class Reader {
     for (let k = pos; k < this.queue.length && parts.length < (single ? 1 : CHUNK_UNITS); k++) {
       const it = this.queue[k];
       if (it.view !== view) break;
-      const sp = text0.speech(k === pos ? Math.max(it.unit.a, from) : it.unit.a, it.unit.b);
+      const sp = this.sayable(it, k === pos ? from : it.unit.a);
       if (parts.length && text.length + sp.text.length > CHUNK_CHARS) break;
       parts.push({ k, at: text ? text.length + 1 : 0 });
       if (!sp.text) continue;
       if (text) text += ' ';
       const base = text.length;
       for (const s of sp.starts) starts.push({ w: s.w, at: base + s.at });
-      // End every sentence (and heading) with a stop, so the voice makes its normal short pause
-      // (a Chinese one after Chinese: the Chinese voice would read "." after 。).
-      text += /[.!?;:…。！？；：]["'”’)\]）」』》]*$/.test(sp.text) || first.unit.mode !== 'sentence' ? sp.text
-        : `${sp.text}${/[㐀-鿿]$/u.test(sp.text) ? '。' : '.'}`;
+      text += sp.text;
     }
     const lastK = parts[parts.length - 1].k;
     this.lastWord = from;
@@ -216,6 +281,13 @@ class Reader {
     this.app.counted?.('read'); // (a website: a record of use, for the admins' statistics)
     let heardWords = false;
     speech.speak(text, {
+      onWait: () => this.waiting(),
+      onStart: () => { if (this.state === 'playing') this.app.readingChanged(this.state, this.label()); },
+      onDeviceSilent: () => { // (this device made no sound: the website reads, sentence by sentence)
+        this.tellOnce('website', 'This device made no sound, so the website’s voice reads now.');
+        this.app.updateVoiceOfflineStatus?.();
+        if (this.state === 'playing') this.speakFrom(this.pos, this.lastWord);
+      },
       onWord: (ci) => {
         heardWords = true;
         let k = parts[0].k;
@@ -236,7 +308,9 @@ class Reader {
         this.finished();
       },
       onError: (e) => {
-        toast(e.error === 'silent'
+        toast(e.error === 'touch' ? e.message
+          : e.error === 'website' ? (navigator.onLine ? `${e.message || 'The website’s voice cannot be reached now.'} Try again in a moment.` : 'No internet: this sentence was not read before on this device, so its sound is not here.')
+          : e.error === 'silent'
           ? (e.language === 'zh' ? 'The Chinese voices of this device made no sound. In Microsoft Edge the natural Chinese voices work; or add Chinese in Windows Settings → Time & language → Speech.'
             : 'The English voice made no sound. Choose another voice in the voice settings.')
           : `The voice stopped (${e.error || 'error'}). Try another voice.`, 8000);
@@ -249,6 +323,7 @@ class Reader {
         : 'The English is not read: “中” (Chinese only) is chosen in the top bar. Choose 中+EN or EN to hear it.'),
       onNoVoice: (language) => this.tellOnce(`voice-${language}`, `${language === 'zh' ? NO_CHINESE_VOICE : 'No English voice on this device.'} (This device: ${speech.describeVoices()}.)`),
     });
+    if (website) this.prepareNext(pos);
   }
 
   /** Tell something once per reading (a sentence skipped, no voice for its language), as a message that stays a while. */
@@ -320,8 +395,11 @@ class Reader {
       this.waitUntil = 0;
       this.betweenUnits = true;
     }
-    this.ticket++;
-    speech.stop();
+    this.held = speech.hold(); // (the website's voice waits where it is)
+    if (!this.held) {
+      this.ticket++;
+      speech.stop();
+    }
     this.app.readingChanged(this.state, this.label());
   }
 
@@ -330,6 +408,11 @@ class Reader {
     const item = this.queue[this.pos];
     if (!item) { this.stop(); return; }
     this.state = 'playing';
+    if (this.held) {
+      this.held = false;
+      if (speech.goOn()) { this.app.readingChanged(this.state, this.label()); return; }
+      this.ticket++;
+    }
     if (this.phase === 'translation') { // paused during a translation: read it again
       this.phase = null;
       this.trSaid = false;
@@ -369,6 +452,7 @@ class Reader {
     this.phase = null;
     this.waitUntil = 0;
     this.betweenUnits = false;
+    this.held = false;
     this.setActive(null);
     this.queue = [];
   }
@@ -383,7 +467,11 @@ class Reader {
 
 class App {
   async init() {
-    this.me = await fetch('/api/me', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    // The account as it was the last time here, at once (within its offline time); the server's answer follows.
+    const ask = fetch('/api/me', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const before = await this.keptMe();
+    this.me = before || await ask;
+    if (before) ask.then((me) => this.meAnswered(before, me));
     if (!this.me) {
       $('#spread').replaceChildren(el('div', { class: 'empty' },
         'The app could not reach its server. Start it with “Start Lingua Books.bat” instead of opening this file directly.'));
@@ -393,6 +481,7 @@ class App {
     this.applyFeatures();
     offlineLock.start(this); // (a website: the app and the books opened work offline, for the plan's time)
     this.books = new Map(); // book id -> Promise of the book with its pages (from /api/books/<id>)
+    this.asked = new Set(); // the books asked for since the app was opened (later: the server's answer only)
     this.discList = this.me.disc ? await fetch('/api/books?scope=local').then((r) => r.json()).catch(() => []) : [];
     this.views = [];
     this.group = [];
@@ -415,6 +504,7 @@ class App {
     this.contents = new Contents(this, $('#contents')); // the lessons of the books of the level (the page list's Contents tab)
     this.breakdown = new Breakdown(this); // a sentence broken down: each word and its meaning
     this.assistant = new Assistant(this);
+    this.keeper = new Keeper(this); // what was opened stays on this device; the open book is downloaded
     this.library = new Library(this);
     startHelp();
     this.bindPanelResize();
@@ -443,14 +533,84 @@ class App {
     this.route();
   }
 
-  /** A book with its pages (the server tells what it may show), or null. */
+  /** The account kept on this device (keep.js), or null: nobody, or the time it may be used offline is over. */
+  async keptMe() {
+    if (!navigator.serviceWorker?.controller) return null;
+    const me = await kept.json('/api/me'), lease = store.get('lease', null), now = Date.now() / 1000;
+    return me?.mode === 'public' && me.user && lease && now < lease.until && now >= lease.at - 120 ? me : null;
+  }
+
+  /** The server's answer about the account, after the app was opened with the one kept. */
+  meAnswered(before, me) {
+    if (!me || this.me !== before) return; // (not reached; or asked again meanwhile)
+    const other = (me.user?.id || 0) !== before.user.id;
+    this.me = me;
+    offlineLock.apply(me);
+    if (other) { location.reload(); return; } // (logged out meanwhile, or another account)
+    const what = (m) => JSON.stringify([m.user, m.features, m.subscription, m.limits, m.ai]);
+    if (what(me) === what(before)) return;
+    this.applyFeatures();
+    if (this.library?.isOpen) this.library.render();
+  }
+
+  /**
+   * A book with its pages (the server tells what it may show), or null. The first time since the app
+   * was opened: the one kept on this device, at once; what the server says then is put into it.
+   */
   loadBook(id) {
     if (!this.books.has(id)) {
-      const p = fetch(`/api/books/${encodeURIComponent(id)}`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      const first = !this.asked.has(id);
+      this.asked.add(id);
+      const ask = fetch(`/api/books/${encodeURIComponent(id)}`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : [401, 403, 404].includes(r.status) ? null : undefined)).catch(() => undefined); // (undefined: not reached)
+      const p = (async () => {
+        const old = first && /^L[0-9a-f]{10}$/.test(id) ? await kept.json(`/api/books/${id}`) : null;
+        if (!old) return (await ask) ?? null;
+        ask.then((b) => this.bookAnswered(id, old, b));
+        return old;
+      })();
       p.then((b) => { if (!b) this.books.delete(id); });
       this.books.set(id, p);
     }
     return this.books.get(id);
+  }
+
+  /** The server's answer for a book opened with the one kept here: the same book object gets what changed. */
+  bookAnswered(id, old, b) {
+    if (b === undefined) return; // (no internet: the one kept)
+    if (b === null) { // (not shared any more)
+      this.books.delete(id);
+      this.keeper.forget(id);
+      if (this.book === old) { toast('This book does not exist, or is not shared any more.'); store.set('last', null); this.goHome(); }
+      return;
+    }
+    const shown = this.book === old, page = old.pages[this.idx]?.n;
+    const same = old.pages.length === b.pages.length && (!shown || this.group.every((i) => JSON.stringify(old.pages[i]) === JSON.stringify(b.pages[i])));
+    for (const k of Object.keys(old)) if (!(k in b)) delete old[k];
+    Object.assign(old, b);
+    if (!shown) return;
+    document.body.classList.toggle('readonly', old.canEdit === false);
+    if (same) return;
+    this.whenIdle(() => this.book === old, () => {
+      this.book = null; // shown again
+      this.show(old, Math.max(0, old.pages.findIndex((x) => x.n === page)));
+    });
+  }
+
+  /** Do something to the page on the screen when nobody reads or corrects it; `still` false: not any more. */
+  whenIdle(still, go) {
+    if (!still()) return;
+    if (this.reader.busy || this.editor.active || this.recordings.picking || $('#media-dialog').open) setTimeout(() => this.whenIdle(still, go), 1500);
+    else go();
+  }
+
+  /** The words of a page shown from this device were corrected meanwhile (somewhere else): the new ones. */
+  newText(view, doc) {
+    this.whenIdle(() => this.views.includes(view), () => {
+      view.applyDoc(doc);
+      this.reader.stop();
+      this.textsReady();
+    });
   }
 
   forgetBook(id) { this.books.delete(id); }
@@ -488,6 +648,7 @@ class App {
   }
 
   accountChanged() {
+    this.library?.shownOnce.clear();
     this.assistant?.stop();
     this.applyFeatures();
     offlineLock.apply(this.me);
@@ -616,8 +777,11 @@ class App {
         onClick: (v, u, e) => this.pageClick(v, u, e),
         onHold: (v, u) => this.holdUnit(v, u),
         onHotspot: (v, a) => this.hotspot(v, a),
+        onNewText: (v, doc) => this.newText(v, doc),
       };
       if (newBook) this.bookShown(book);
+      this.keeper.turned();
+      this.keeper.opened(book);
       this.views = group.map((i) => new PageView(book, book.pages[i], hooks));
       this.applyMode();
       const spread = $('#spread');
@@ -648,15 +812,20 @@ class App {
             || views.map((view) => (view.text?.sent.length ? this.fitUnitAt(view, view.text.sent[0][0], kind) : null)).find(Boolean);
           if (u) this.fitTo(u);
         }
-        if (this.editor.active) this.editor.pagesChanged();
-        this.renderPanelText();
-        this.recordings.pageShown();
-        this.translator?.pageShown();
-        this.words.pageShown();
-        this.breakdown.place();
+        this.textsReady();
       }
       if (opts.find) this.findOnPage(opts.find);
     });
+  }
+
+  /** The words of the pages on the screen are there (or new ones): everything that shows them. */
+  textsReady() {
+    if (this.editor.active) this.editor.pagesChanged();
+    this.renderPanelText();
+    this.recordings.pageShown();
+    this.translator?.pageShown();
+    this.words.pageShown();
+    this.breakdown.place();
   }
 
   preload() {
@@ -1186,6 +1355,7 @@ class App {
     pill.hidden = state === 'idle';
     if (state === 'idle') this.follower.stopped();
     pill.classList.toggle('paused', state === 'paused' || waiting);
+    $('#reading-nosound').hidden = !this.reader.maySilent;
     $('#reading-label').textContent = waiting ? label : state === 'paused' ? `Paused · ${label}` : `Reading ${label}`;
     $('#reading-toggle').innerHTML = state === 'paused' ? `${icon('play')}Continue` : `${icon('pause')}Pause`;
     $('#read-page').innerHTML = state === 'playing' ? `${icon('pause')}Pause`
@@ -1678,7 +1848,12 @@ class App {
     const setOpen = (open) => {
       pop.hidden = !open;
       btn.setAttribute('aria-expanded', String(open));
-      if (open) place();
+      if (open) {
+        place();
+        speech.loadWebsiteVoices('en');
+        this.keeper?.showSettings();
+        if (this.translator?.lang) speech.loadWebsiteVoices(this.translator.lang);
+      }
     };
     btn.addEventListener('click', (e) => { e.stopPropagation(); setOpen(pop.hidden); });
     document.addEventListener('click', (e) => { if (!pop.hidden && !pop.contains(e.target)) setOpen(false); });
@@ -1703,7 +1878,7 @@ class App {
       const selectedVoiceCached = !!(en?.localService || this.recordings?.hasOfflineVoiceForCurrentPage(en));
       const pageHasOfflineAudio = !!this.recordings?.hasAnyOfflineVoiceOnCurrentPage();
       const badge = $('#voice-offline-status');
-      badge.textContent = en?.localService ? (availability?.canGenerate ? 'Windows offline · generate without internet' : 'Device voice works offline')
+      badge.textContent = en?.website ? 'Website voice: works in every browser' : en?.localService ? (availability?.canGenerate ? 'Windows offline · generate without internet' : 'Device voice works offline')
         : selectedVoiceCached ? 'Offline available on this page' : 'Online for this voice on this page';
       badge.classList.toggle('available', selectedVoiceCached);
       badge.classList.toggle('online', !selectedVoiceCached);
@@ -1741,18 +1916,18 @@ class App {
         $('#voice-hint').textContent = 'This browser cannot read text aloud. Use Microsoft Edge or Google Chrome.';
         return;
       }
-      if (!voices.length) { [sel, zhSel].forEach((s) => s.replaceChildren(el('option', {}, 'Loading voices…'))); return; }
+      if (!voices.length && !speech.byWebsite('', 'en')) { [sel, zhSel].forEach((s) => s.replaceChildren(el('option', {}, 'Loading voices…'))); return; }
       fillVoices(sel, zhSel);
       this.fillTranslationVoice?.(); // (not yet the first time: it is set up below)
       updateVoiceAvailability();
     });
     sel.addEventListener('change', () => {
-      speech.setVoice(sel.value);
+      speech.chooseVoice('en', sel.value);
       const id = this.recordings.neuralVoiceFor(speech.currentVoice('en'))?.id?.toLowerCase();
       this.recordings.pageOfflineId = this.recordings.pageOfflineItems().find(({ recording: rec }) => [rec.voice, rec.voiceB].some((v) => v?.toLowerCase() === id))?.id || null;
       updateVoiceAvailability();
     });
-    zhSel.addEventListener('change', () => { speech.setChineseVoice(zhSel.value); fillVoices(sel, zhSel); updateVoiceAvailability(); });
+    zhSel.addEventListener('change', () => { speech.chooseVoice('zh', zhSel.value); fillVoices(sel, zhSel); this.fillTranslationVoice(); updateVoiceAvailability(); });
     // Read each sentence's translation too (into the language of the Translation tab), before or
     // after it, with a voice of that language.
     const trRead = $('#tr-read'), trSel = $('#tr-voice-select');
@@ -1762,23 +1937,25 @@ class App {
       const short = (v) => v.name.replace(/^Microsoft /, '').replace(/ - .*$/, '');
       trSel.replaceChildren(...(list.length
         ? list.map((v) => el('option', { value: v.voiceURI, selected: v === current }, `${short(v)} (${v.lang})${v.localService ? ' · offline' : ''}`))
-        : [el('option', { value: '' }, code ? `No ${name} voice on this device` : 'Choose a language first')]));
+        : code && speech.websiteVoicesFor(code).length ? [] : [el('option', { value: '' }, code ? `No ${name} voice on this device` : 'Choose a language first')]), code ? websiteGroup(code, current) : '');
       $('#tr-voice-label').textContent = name ? `${name} voice` : 'Translation voice';
       $('#tr-voice-field').hidden = settings.trOrder === 'off';
       const hint = $('#tr-read-hint');
       hint.textContent = settings.trOrder === 'off' ? ''
         : !code ? 'Choose the language in the Translation tab.'
-          : !list.length ? `No voice on this device reads ${name}. Microsoft Edge has Natural voices for most languages.` : '';
+          : current?.website && !list.length ? `This device has no ${name} voice: the website’s voice reads it (internet needed the first time).`
+            : !list.length && !current ? `No voice on this device reads ${name}. Microsoft Edge has Natural voices for most languages.` : '';
       hint.hidden = !hint.textContent;
     };
     trRead.value = settings.trOrder;
     this.fillTranslationVoice();
     trRead.addEventListener('change', () => {
       speech.setTranslationOrder(trRead.value);
+      if (trRead.value !== 'off' && this.translator?.lang) speech.loadWebsiteVoices(this.translator.lang);
       this.fillTranslationVoice();
       updateVoiceAvailability(); // offline audio is made (and used) with or without the translation
     });
-    trSel.addEventListener('change', () => speech.setTranslationVoice(this.translator.lang, trSel.value));
+    trSel.addEventListener('change', () => { speech.chooseVoice(this.translator.lang, trSel.value); this.fillTranslationVoice(); updateVoiceAvailability(); });
     // Read which language (books with Chinese and English): in the settings and in the top bar.
     // Chinese books keep their own (中+EN at first): "EN" chosen in an English book does not
     // silence them.
@@ -1843,7 +2020,11 @@ class App {
     $('#btn-repeat').addEventListener('click', () => this.cycleRepeat());
     $('#voice-test').addEventListener('click', () => {
       this.reader.stop();
-      speech.speak(VOICE_SAMPLES[settings.languageMode] || VOICE_SAMPLES.both);
+      const test = $('#voice-test'), quiet = () => test.classList.remove('busy');
+      speech.speak(VOICE_SAMPLES[settings.languageMode] || VOICE_SAMPLES.both, {
+        onWait: () => test.classList.add('busy'), onStart: quiet, onEnd: quiet,
+        onError: (e) => { quiet(); toast(e.message || 'This voice made no sound. Choose another voice in the list.', 6000); },
+      });
     });
     $('#offline-import').addEventListener('click', () => this.recordings.generateOfflineVoice(speech.currentVoice('en'), $('#offline-scope').value));
   }

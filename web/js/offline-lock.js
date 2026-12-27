@@ -7,6 +7,7 @@
  * An account whose "Offline use" an admin switched off gets nothing cached.
  */
 import { $, el, store } from './util.js';
+import { kept } from './keep.js';
 
 const EVERY = 60000;
 
@@ -29,6 +30,13 @@ export const offlineLock = {
   /** The server's answer (/api/me): the lease kept, the service worker registered or taken away. */
   apply(me) {
     this.enabled = Boolean(me?.mode === 'public' && me.user && me.features?.offline !== false);
+    kept.allowed = this.enabled;
+    // (what another account opened on this device is not this one's)
+    const who = this.enabled ? me.user.id : 0, before = store.get('keptFor', 0);
+    if (before !== who) {
+      if (before) this.empty();
+      store.set('keptFor', who);
+    }
     if (me?.offline && me.user) {
       store.set('lease', { until: me.offline.until, minutes: me.offline.minutes, serverTime: me.serverTime, at: Math.floor(Date.now() / 1000) });
     } else if (me && me.mode === 'public' && !me.user) {
@@ -43,8 +51,14 @@ export const offlineLock = {
       navigator.serviceWorker.register('/web/sw.js', { scope: '/web/' }).catch(() => {});
     } else {
       navigator.serviceWorker.getRegistrations().then((all) => all.forEach((r) => r.unregister())).catch(() => {});
-      if (window.caches) caches.keys().then((keys) => keys.forEach((k) => caches.delete(k))).catch(() => {});
+      this.empty();
     }
+  },
+
+  /** Nothing of the books stays on this device. */
+  empty() {
+    store.set('keptBooks', {});
+    if (window.caches) caches.keys().then((keys) => keys.forEach((k) => { if (!k.startsWith('lingua-app-') || !this.enabled) caches.delete(k); })).catch(() => {});
   },
 
   /** Can the server be reached now? (/api/version is never cached.) */

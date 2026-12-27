@@ -127,7 +127,9 @@ try {
   await sleep(800);
   await page.$eval('#btn-layout', (b) => b.click());
   await page.waitForSelector('.design-editor');
-  assert.equal(await page.$('.wizard-steps'), null, 'a finished book’s page layouts open alone, without the steps of making a book');
+  // (an admin: the book's steps above, to reach "Translations & voices"; others: the layouts alone, see prepare-step-test)
+  assert.ok(await page.$eval('.wizard-steps', (e) => /Translations & voices/.test(e.textContent)).catch(() => false),
+    'an admin: a finished book’s page layouts have the book’s steps above them (Translations & voices)');
   assert.equal(await page.$eval('.design-side h4', (e) => e.textContent), 'Page 2', 'the layout window opens on the reader’s page');
   await page.$$eval('.design-editor button', (bs) => bs.find((b) => /^Next/.test(b.textContent)).click());
   await page.waitForFunction(() => document.querySelector('.design-side h4')?.textContent === 'Page 3');

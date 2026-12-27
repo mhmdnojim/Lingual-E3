@@ -46,6 +46,8 @@ CODE_FILES = [
     ('web/js/pageview.js', 'Draws one page: image, SVG text layer with highlight groups and word targets, hotspot buttons.'),
     ('web/js/pagetext.js', 'Text model of a page: sentence/clause/word lookup, highlight rectangles, click targets, text to speak.'),
     ('web/js/speech.js', 'Text to speech with the Web Speech API: voice ranking, settings, offline fallback.'),
+    ('web/js/website-voice.js', 'The website reads a sentence (POST /api/say) for browsers without a voice; played as ordinary sound.'),
+    ('web/js/keep.js', 'What was opened stays on the device; the open book is downloaded in the background.'),
     ('web/js/media.js', 'Audio player, transcript that follows the time, video dialog, answer keys with Ruffle.'),
     ('web/js/search.js', 'Full-text search over one or all books.'),
     ('web/js/editor.js', 'Text corrections: editable model, every correction, word-box matching, undo, saving.'),
@@ -85,6 +87,7 @@ CODE_FILES = [
     ('web/tts.py', 'My audio on the server: natural voices (edge-tts) or Windows voices, joining sentences into one MP3 (ffmpeg), word timings, the library.'),
     ('web/windows_speech.ps1', 'The installed Windows voices (System.Speech): the list, and speaking a text to WAV with the time of every word.'),
     ('web/translate.py', 'Translation on the server: Google Translate (free), from the book’s language, matching the result to the sentences, words in their sentence, saving it per page.'),
+    ('web/prepare.py', 'Translations & voices made ahead for a whole book (admin, in the book steps): every sentence and word translated, and read by up to 3 voices, kept on the server for good.'),
     ('web/pinyin.py', 'The pinyin of Chinese sentences broken down (pypinyin, on this computer): each character read by the words around it.'),
     ('web/words.py', 'New words on the server: categories, items, flashcard answers (one file per person).'),
     ('web/lessons.json', 'The lessons of the Student Books and Workbooks of every level, with their pages (flashcards by lesson or File).'),
@@ -150,6 +153,7 @@ TREE = [
         {'name': 'tts.py', 'kind': 'code', 'path': 'web/tts.py', 'desc': 'natural-voice and Windows-voice MP3s (My audio)'},
         {'name': 'windows_speech.ps1', 'kind': 'code', 'path': 'web/windows_speech.ps1', 'desc': 'the installed Windows voices'},
         {'name': 'translate.py', 'kind': 'code', 'path': 'web/translate.py', 'desc': 'translations (Google Translate, saved per page)'},
+        {'name': 'prepare.py', 'kind': 'code', 'path': 'web/prepare.py', 'desc': 'a whole book translated and read aloud ahead, kept on the server'},
         {'name': 'words.py', 'kind': 'code', 'path': 'web/words.py', 'desc': 'new words and flashcard answers'},
         {'name': 'lessons.json', 'kind': 'code', 'path': 'web/lessons.json', 'desc': 'the lessons of the books (flashcards)'},
         {'name': 'levels.json', 'kind': 'code', 'path': 'web/levels.json', 'desc': 'the levels and their folders'},
@@ -177,7 +181,7 @@ TREE = [
         {'name': 'js', 'kind': 'dir', 'desc': 'browser modules', 'children': [
             {'name': n, 'kind': 'code', 'path': f'web/js/{n}', 'desc': d} for n, d in [
                 ('main.js', 'app controller + read-aloud queue'), ('pageview.js', 'one page: image, text layer, hotspots'),
-                ('pagetext.js', 'sentences/clauses/words of a page'), ('speech.js', 'text to speech'),
+                ('pagetext.js', 'sentences/clauses/words of a page'), ('speech.js', 'text to speech'), ('website-voice.js', 'the website’s voice'), ('keep.js', 'books kept on the device'),
                 ('media.js', 'audio, transcripts, video, answer keys'), ('search.js', 'search'),
                 ('editor.js', 'text corrections'), ('segment.js', 'clause rules for corrections'),
                 ('recordings.js', 'My audio (natural-voice MP3s)'), ('translation.js', 'translations'),

@@ -152,14 +152,43 @@ def summary(b, user):
     return out
 
 
+def _versions(bid, sub):
+    """{page number: when its file in this folder of the book was made, in base 36 (and its size)}."""
+    out = {}
+    try:
+        with os.scandir(folder(bid, sub)) as found:
+            for f in found:
+                st = f.stat()
+                out[f.name.rsplit('.', 1)[0]] = f'{st.st_mtime_ns // 1000000:013d}{st.st_size:x}'
+    except OSError:
+        pass
+    return out
+
+
+def texts(b, start=0, count=40):
+    """The words of several pages at once, to keep the book on a device: {path: the page's text}."""
+    out = {}
+    for p in _pages(b)[max(0, start):max(0, start) + max(1, min(60, count))]:
+        doc = text_doc(b['id'], p['n'])
+        if doc:
+            out[f"p{p['n']}"] = doc
+    return out
+
+
 def full(b, user):
     """A book as the reader wants it: like a book of the original disc, plus the size of every page."""
     v = b['updated']
     out = summary(b, user)
+    # Each picture's address has its own version (when its file was made): a device that keeps the
+    # book gets again only the pictures that changed, not all of them after any change to the book.
+    pages, thumbs, texts = (_versions(b['id'], sub) for sub in ('pages', 'thumbs', 'text'))
+    texts.update({f'edits/{k}': t for k, t in _versions(b['id'], 'edits').items()})
     out.update({
+        'textsVersion': f"{len(texts)}-{max(texts.values(), default='0')}",  # (any page's words changed: another one)
         'slug': b['id'], 'type': b['title'], 'library': True, 'where': branches.paths().get(b['branch'], []),  # (the branches it is in)
         'pages': [{'n': p['n'], 'path': f"p{p['n']}", 'w': p['w'], 'h': p['h'], 'txt': p.get('words', 0) > 0,
-                   'img': f"/lib/{b['id']}/pages/{p['n']}.webp?v={v}", 'thumb': f"/lib/{b['id']}/thumbs/{p['n']}.webp?v={v}"}
+                   'img': f"/lib/{b['id']}/pages/{p['n']}.webp?v={pages.get(str(p['n']), v)}",
+                   'thumb': f"/lib/{b['id']}/thumbs/{p['n']}.webp?v={thumbs.get(str(p['n']), v)}"}
                   for p in _pages(b)],
     })
     assets_path = folder(b['id'], 'migration-assets.json')

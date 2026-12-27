@@ -140,7 +140,7 @@ export class Translator {
   say(text, code) {
     if (!text) return;
     if (!speech.translationVoice(code)) { toast(`This device has no voice for ${this.name(code)}.`); return; }
-    speech.speakTranslation(text, code, { rate: 1 });
+    speech.speakTranslation(text, code, { rate: 1, onError: (e) => toast(e.message || `The ${this.name(code)} voice could not read it.`) });
   }
 
   /** Translate `text` said or written by `side` into the other language, add it to the conversation. */

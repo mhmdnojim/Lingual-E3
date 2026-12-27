@@ -37,8 +37,8 @@ OUT = os.environ.get('LB_BACKUPS', '/root/lingua-books-backups')
 TOP = 'lingua-books-backup'
 PREFIX = 'lingua-books-backup-'
 # (temporary or made again: not saved)
-SKIP_DATA = ('.cache', os.path.join('library', 'ocr-work'))
-SKIP_APP = ('.venv', 'web/vendor', 'web/_build', 'node_modules', '__pycache__', '.pytest_cache')
+SKIP_DATA = ('.cache', os.path.join('library', 'ocr-work'), os.path.join('voices', 'say'))  # (voices/say: sentences read aloud, made again when asked)
+SKIP_APP = ('.venv', 'web/vendor', 'web/_build', 'web/recordings/say', 'node_modules', '__pycache__', '.pytest_cache')
 # (if git cannot list them: the website's own files in its code folder, as .gitignore names them)
 KNOWN_WEB = ('server-config.json', 'words', 'edits', 'transcripts', 'translations', 'recordings', 'library', 'hsk2-demo/assets')
 SQLITE = b'SQLite format 3\x00'

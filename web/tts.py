@@ -10,8 +10,10 @@ every sentence and word, so the app can highlight the text while it plays).
 """
 import asyncio
 import base64
+import hashlib
 import io
 import json
+import math
 import os
 import re
 import secrets
@@ -294,6 +296,204 @@ def voice_sample(voice, rate=0):
                 f.write(mp3)
     with open(path, 'rb') as f:
         return f.read()
+
+
+# ---------------------------------------------------------------- Reading aloud for any browser
+
+# Browsers without voices of their own (inside other apps, some phones) hear a sentence read by
+# the website: POST /api/say -> say(). One sentence (or clause, or word) is made at a time, at the
+# normal speed (the player changes the speed), and kept, so a book read once is read at once again.
+SAY_CHARS = 1600                  # the longest text of one request
+SAY_PARTS = 40                    # (pieces of one language each: Chinese and English in one sentence)
+SAY_VOICES = {'en': 'en-US-AriaNeural', 'zh': 'zh-CN-XiaoxiaoNeural', 'ar': 'ar-SA-ZariyahNeural'}
+SAY_KEEP = 300 * 2 ** 20          # the kept sentences together; the ones not heard longest go first
+SAY_TAIL = 0.3                    # seconds of silence kept after the last word (the voice leaves about a second)
+SAY_BOOKS = 'say-books'           # (the folder of the sentences and words got ready for whole books: prepare.py)
+FRAME, FRAME_SECONDS = 144, 0.024  # an MP3 frame of these voices: 24 kHz, 48 kbit/s, mono
+FRAME_START = re.compile(rb'\xff[\xf2\xf3][\x64\x65]')
+_say_slots = threading.BoundedSemaphore(6)  # (texts made at the same time, for everyone together)
+_say_lock = threading.Lock()
+_say_written = None  # bytes kept since the folder was last looked through (None: not yet)
+
+
+def say_voice(lang, chosen=None):
+    """The Natural voice for a language: the chosen one if it speaks it, else a good one of it."""
+    lang = str(lang)
+    if not TR_LANG_RE.fullmatch(lang):
+        raise ValueError('bad language')
+    if chosen and VOICE_RE.fullmatch(str(chosen)) and speaks_language('-'.join(str(chosen).split('-')[:2]), lang):
+        return str(chosen)
+    if lang in SAY_VOICES:
+        return SAY_VOICES[lang]
+    try:
+        voices = [v['id'] for v in _edge_voices() if speaks_language(v['locale'], lang)]
+    except Exception as e:
+        raise RuntimeError('The list of voices could not be read. Is the internet connected?') from e
+    if not voices:
+        raise ValueError(f'No voice reads this language ({lang}).')
+    return voices[0]
+
+
+def _framed(mp3):
+    """Is it made only of the frames these voices send? (Then it can be cut and joined without ffmpeg.)"""
+    return len(mp3) % FRAME == 0 and all(FRAME_START.match(mp3, i) for i in range(0, len(mp3), FRAME))
+
+
+def _say_words(text, bounds):
+    """[[start s, where the word is in the text, its length]], counted as JavaScript counts (UTF-16)."""
+    units = lambda t: len(t.encode('utf-16-le')) // 2  # noqa: E731
+    out, at, low = [], 0, text.lower()
+    for start, _end, word in bounds:
+        i = text.find(word, at)
+        if i < 0:
+            i = low.find(str(word).lower(), at)
+        if i < 0 or i - at > 60:
+            continue  # (said another way than written)
+        out.append([round(start, 3), units(text[:i]), units(text[i:i + len(word)])])
+        at = i + len(word)
+    return out
+
+
+def say_todo(parts, voices=None):
+    """What is read, by which voice: [(text, voice id)], and the key it is kept under (the same
+    sentence by the same voice: the same key, whoever asks for it)."""
+    if not isinstance(parts, list) or not 0 < len(parts) <= SAY_PARTS or not all(isinstance(p, dict) for p in parts):
+        raise ValueError('Nothing to read.')
+    voices = voices if isinstance(voices, dict) else {}
+    todo = [(re.sub(r'[\x00-\x1f]', ' ', str(p.get('text') or '')), say_voice(p.get('lang', 'en'), voices.get(p.get('lang', 'en')))) for p in parts]
+    if sum(len(t) for t, _ in todo) > SAY_CHARS:
+        raise ValueError('This text is too long to read in one go.')
+    if not any(re.search(r'\w', t) for t, _ in todo):
+        raise ValueError('Nothing to read.')
+    return todo, hashlib.sha256(json.dumps(todo, ensure_ascii=False).encode('utf-8')).hexdigest()
+
+
+def say_path(key, book=False):
+    """Where a sentence is kept: in REC_DIR/say (the oldest go when there are too many), or in
+    REC_DIR/say-books (book=True: got ready for whole books by an admin, prepare.py; never removed by itself)."""
+    return os.path.join(REC_DIR, SAY_BOOKS if book else 'say', key[:2], key + '.say')
+
+
+def _say_open(path, touch=False):
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+        if touch:
+            os.utime(path)
+        size = int.from_bytes(data[:4], 'big')
+        return json.loads(data[4:4 + size]), data[4 + size:]
+    except (OSError, ValueError):
+        return None
+
+
+def say_found(key):
+    """The sound kept under this key ({info}, MP3), or None."""
+    return _say_open(say_path(key, True)) or _say_open(say_path(key), touch=True)
+
+
+def say_kept(parts, voices=None):
+    """These parts read before (kept): ({info}, MP3), or None. Nothing is made (and no limit is counted)."""
+    return say_found(say_todo(parts, voices)[1])
+
+
+def say_pin(key):
+    """Is this sentence kept for good (a whole book's)? One kept the usual way is moved there."""
+    book = say_path(key, True)
+    if os.path.isfile(book):
+        return True
+    try:
+        os.makedirs(os.path.dirname(book), exist_ok=True)
+        os.replace(say_path(key), book)
+        return True
+    except OSError:
+        return False
+
+
+def say_put(key, info, audio):
+    """Keep a sentence made for a whole book (prepare.py), for good."""
+    head = json.dumps(info, separators=(',', ':')).encode('utf-8')
+    path = say_path(key, True)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    part = f'{path}.{secrets.token_hex(4)}.part'
+    with open(part, 'wb') as f:
+        f.write(len(head).to_bytes(4, 'big') + head + audio)
+    os.replace(part, path)
+
+
+def say(parts, voices=None):
+    """Read a text aloud: parts [{lang, text}] one after the other, each by the voice of its language
+    (voices {lang: voice id}: the chosen ones). Returns {'seconds', 'words': [[start s, part, offset,
+    length]]} and the MP3. Kept in REC_DIR/say."""
+    todo, key = say_todo(parts, voices)
+    found = say_found(key)
+    if found:
+        return found
+    with _say_slots:
+        made = asyncio.run(_say_parts(todo))
+    info, audio = made
+    head = json.dumps(info, separators=(',', ':')).encode('utf-8')
+    _say_keep(say_path(key), len(head).to_bytes(4, 'big') + head + audio)
+    return info, audio
+
+
+async def _say_parts(todo):
+    gate = asyncio.Semaphore(PARALLEL)
+
+    async def one(text, voice):
+        if not re.search(r'\w', text):
+            return b'', []
+        async with gate:
+            return await _speak_again(text, voice, 0)
+
+    audio, words, at = b'', [], 0.0
+    for i, ((text, _voice), (mp3, bounds)) in enumerate(zip(todo, await asyncio.gather(*(one(*t) for t in todo)))):
+        if not mp3:
+            continue
+        if _framed(mp3):
+            if bounds:
+                mp3 = mp3[:FRAME * max(1, math.ceil((bounds[-1][1] + SAY_TAIL) / FRAME_SECONDS))]
+            seconds = len(mp3) / FRAME * FRAME_SECONDS
+        else:
+            seconds = _mp3_seconds(mp3)
+        words += [[round(at + start, 3), i, offset, size] for start, offset, size in _say_words(text, bounds)]
+        audio += mp3
+        at += seconds
+    return {'seconds': round(at, 3), 'words': words}, audio
+
+
+def _say_keep(path, data):
+    """Keep a sentence made; when there are too many, the ones not heard for the longest time go."""
+    global _say_written
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        part = f'{path}.{secrets.token_hex(4)}.part'
+        with open(part, 'wb') as f:
+            f.write(data)
+        os.replace(part, path)
+    except OSError:
+        return  # (a full disk: it is read all the same)
+    with _say_lock:
+        if _say_written is not None and _say_written + len(data) < SAY_KEEP // 20:
+            _say_written += len(data)
+            return
+        _say_written = 0
+        kept = []
+        for folder, _dirs, files in os.walk(os.path.join(REC_DIR, 'say')):
+            for name in files:
+                try:
+                    st = os.stat(os.path.join(folder, name))
+                    kept.append((st.st_mtime, st.st_size, os.path.join(folder, name)))
+                except OSError:
+                    pass
+        total = sum(size for _, size, _ in kept)
+        for _, size, name in sorted(kept):
+            if total <= SAY_KEEP:
+                break
+            try:
+                os.remove(name)
+                total -= size
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------- Word timing

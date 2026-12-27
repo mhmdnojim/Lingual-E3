@@ -25,7 +25,14 @@ const open = async (device, hash = '#/') => {
 const state = (page) => page.evaluate(() => {
   const css = (q, p) => { const n = document.querySelector(q); return n ? getComputedStyle(n)[p] : null; };
   return { device: document.documentElement.dataset.device, touch: document.documentElement.hasAttribute('data-touch'), width: innerWidth,
-    sheet: css('.panel', 'gridRowStart') === '2', panel: css('.panel', 'position'), button: css('.topbar .icon-btn', 'width'),
+    sheet: css('.panel', 'gridRowStart') === '2', button: css('.topbar .icon-btn', 'width'),
+    // Beside the page: not over it, right under the top bar, its foot on the screen (no gap above it).
+    panel: (() => {
+      const p = document.querySelector('.panel'); if (!p) return null;
+      if (getComputedStyle(p).position === 'fixed') return 'over the page';
+      const bar = document.querySelector('.topbar').getBoundingClientRect().bottom, box = p.getBoundingClientRect();
+      return Math.abs(box.top - bar) < 2 && box.bottom <= innerHeight + 1 ? 'beside' : `moved ${Math.round(box.top - bar)}px down`;
+    })(),
     select: document.querySelector('#lib-device').selectedOptions[0]?.textContent };
 });
 
@@ -35,10 +42,10 @@ try {
   const expect = [
     ['iPhone 13', KnownDevices['iPhone 13'], { device: 'phone', touch: true, sheet: true, select: 'Automatic (phone)' }],
     ['Android (Pixel 5)', KnownDevices['Pixel 5'], { device: 'phone', touch: true, sheet: true }],
-    ['iPad upright', KnownDevices['iPad Pro 11'], { device: 'tablet', touch: true, sheet: false, panel: 'static', button: '38px', select: 'Automatic (tablet)' }],
-    ['iPad sideways', KnownDevices['iPad Pro 11 landscape'], { device: 'tablet', touch: true, panel: 'static' }],
+    ['iPad upright', KnownDevices['iPad Pro 11'], { device: 'tablet', touch: true, sheet: false, panel: 'beside', button: '38px', select: 'Automatic (tablet)' }],
+    ['iPad sideways', KnownDevices['iPad Pro 11 landscape'], { device: 'tablet', touch: true, panel: 'beside' }],
     ['a phone sideways', KnownDevices['iPhone 13 landscape'], { device: 'tablet', touch: true, sheet: false }],
-    ['a computer', { viewport: { width: 1366, height: 800 } }, { device: 'computer', touch: false, sheet: false, panel: 'static', button: '34px', select: 'Automatic (computer)' }],
+    ['a computer', { viewport: { width: 1366, height: 800 } }, { device: 'computer', touch: false, sheet: false, panel: 'beside', button: '34px', select: 'Automatic (computer)' }],
     ['a narrow window', { viewport: { width: 600, height: 800 } }, { device: 'phone', touch: false, sheet: true }],
   ];
   for (const [name, device, want] of expect) {

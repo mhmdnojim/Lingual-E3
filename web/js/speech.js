@@ -2,7 +2,10 @@
 // "Natural" voices (online); Windows voices (David, Zira; Huihui for Chinese) work offline.
 // A voice reads only its own language well, so Chinese characters are read by a Chinese
 // (Mandarin) voice and everything else by an English one.
+// Where the browser cannot speak (inside other apps, phones without voices, no voice of a
+// language), or when the reader chose it, the website's own voice reads instead (website-voice.js).
 import { store } from './util.js';
+import { websiteVoice } from './website-voice.js';
 
 const synth = window.speechSynthesis;
 let voices = [];
@@ -24,6 +27,8 @@ export const settings = {
   repeat: store.get('repeat', 1), // times each sentence (or clause, or word) is read: 1-10, or 0 = again and again
   trOrder: store.get('trRead', 'off'), // also read each sentence's translation: 'off', 'after' or 'before' it
   trVoices: store.get('trVoices', {}), // translation language -> the voice chosen for it (voiceURI)
+  voiceFrom: store.get('voiceFrom', 'auto'), // 'auto' (this device's voices, where it has them) or 'website' (the website's, always)
+  websiteVoices: store.get('websiteVoices', {}), // language (en, zh, a translation's) -> the website's voice chosen for it
 };
 
 /**
@@ -81,6 +86,30 @@ function rank(v) {
   return r;
 }
 
+// ---------- The website's voices ----------
+
+const WEBSITE_DEFAULT = { en: 'en-US-AriaNeural', zh: 'zh-CN-XiaoxiaoNeural' }; // (as SAY_VOICES in web/tts.py)
+const websiteLists = {}; // language -> the website's voices for it (asked for when the list is shown)
+const silent = {};       // language -> how many voices this device had when none of them made a sound
+
+/** A voice of the website, in the form of the browser's own ones. */
+const asWebsiteVoice = (v) => ({ voiceURI: `web:${v.id}`, id: v.id, name: `${v.name} (website)`, lang: v.locale, localService: false, website: true });
+const websiteVoiceNamed = (id, language) => (websiteLists[language] || []).find((v) => v.id === id)
+  || asWebsiteVoice({ id, name: id ? id.split('-').pop().replace(/Neural$/, '') : 'Natural voice', locale: id ? id.split('-').slice(0, 2).join('-') : language });
+const deviceVoices = (language) => (language === 'en' || language === 'zh' ? languageVoices(language) : voices.filter((v) => speaksLanguage(v.lang, language)));
+
+/** Can this device try to read the language itself? */
+const deviceCan = (language) => !!synth && silent[language] !== voices.length
+  && (deviceVoices(language).length > 0 || (!voices.length && !MOBILE && (language === 'en' || language === 'zh')));
+
+/** Are these languages read by the website's voice (now)? */
+function usesWebsite(languages) {
+  if (!websiteVoice.possible) return false;
+  const device = languages.every(deviceCan);
+  if (device && !websiteVoice.ready) return false; // (the website did not answer a moment ago)
+  return settings.voiceFrom === 'website' || !device;
+}
+
 function refresh() {
   voices = (synth ? synth.getVoices() : []).sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name));
   listeners.forEach((fn) => fn(voices));
@@ -113,9 +142,11 @@ function unlock() {
   } catch { /* (no speech) */ }
   refresh();
 }
-if (synth && MOBILE) {
-  for (const type of ['touchend', 'pointerup', 'click', 'keydown']) {
+if (MOBILE) {
+  for (const type of ['touchend', 'click', 'keydown']) {
     window.addEventListener(type, unlock, { capture: true, once: true, passive: true });
+    // (an iPhone plays the website's voice only when a touch allowed it: any touch before will do)
+    window.addEventListener(type, () => { if (usesWebsite(['en'])) websiteVoice.unlock(); }, { capture: true, passive: true });
   }
 }
 
@@ -166,8 +197,33 @@ function pieces(text) {
   return out.filter((p) => p.text.trim());
 }
 
+/** The pieces of a text that are read: all, or only one language ("EN" or "中" chosen). */
+function toRead(text, everything = false) {
+  const mode = speech.languageChoice && !everything ? settings.languageMode : 'both';
+  return pieces(text).filter((p) => mode === 'both' || p.lang === mode);
+}
+const partsOf = (queue) => queue.map(({ lang, text }) => ({ lang, text }));
+
+/**
+ * The website's voice reads these pieces ([{lang, text, start}]), with the callbacks of speak().
+ * otherwise(e): it could not (no internet, not reached, the browser wants a touch first).
+ */
+function readByWebsite(queue, gen, cb, otherwise) {
+  const now = (fn) => (...args) => { if (gen === generation) fn(...args); };
+  websiteVoice.unlock();
+  websiteVoice.play(partsOf(queue), settings.websiteVoices, {
+    rate: cb.rate ?? settings.rate, ownRate: cb.rate != null,
+    onWait: now(() => cb.onWait?.()),
+    onStart: now(() => cb.onStart?.()),
+    onWord: now((part, at, length) => cb.onWord?.(queue[part].start + at, length)),
+    onEnd: now(() => cb.onEnd?.()),
+    onError: now(otherwise),
+  });
+}
+
 export const speech = {
-  supported: !!synth,
+  get supported() { return !!synth || websiteVoice.possible; },
+  phone: MOBILE,
   languageChoice: true, // false: settings.languageMode does not apply here (a page without Chinese)
 
   get voices() { return voices; },
@@ -181,8 +237,13 @@ export const speech = {
 
   onVoices(fn) { listeners.add(fn); fn(voices); },
 
-  /** The voice for 'en' or 'zh': the one chosen in the settings, else the best one. */
+  /** The voice for 'en' or 'zh' that reads now: the website's (v.website), or this device's. */
   currentVoice(language = 'en') {
+    return usesWebsite([language]) ? this.websiteVoice(language) : this.deviceVoice(language);
+  },
+
+  /** This device's voice for 'en' or 'zh': the one chosen in the settings, else the best one. */
+  deviceVoice(language = 'en') {
     const list = languageVoices(language);
     const uri = language === 'zh' ? settings.chineseVoiceURI : settings.voiceURI;
     return list.find((v) => v.voiceURI === uri) || list[0] || null;
@@ -190,20 +251,75 @@ export const speech = {
 
   voicesFor(language) { return languageVoices(language); },
 
+  /** The website's voice for a language: the one chosen, else its usual one. */
+  websiteVoice(language) { return websiteVoiceNamed(settings.websiteVoices[language] || WEBSITE_DEFAULT[language] || '', language); },
+  /** The website's voices for a language known here (loadWebsiteVoices gets them all). */
+  websiteVoicesFor(language) { return websiteLists[language] || (websiteVoice.possible ? [this.websiteVoice(language)] : []); },
+  async loadWebsiteVoices(language) {
+    if (websiteLists[language] || !websiteVoice.possible) return;
+    const both = language === 'en' || language === 'zh';
+    const list = await fetch(both ? '/api/voices' : `/api/voices?lang=${encodeURIComponent(language)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (!Array.isArray(list)) return;
+    const keep = (l) => { websiteLists[l] = list.filter((v) => v.provider !== 'windows' && (!both || v.locale.startsWith(`${l}-`))).map(asWebsiteVoice).sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name)); };
+    if (both) ['en', 'zh'].forEach(keep); else keep(language);
+    listeners.forEach((fn) => fn(voices));
+  },
+  /** Is this text (or the language `code`) read by the website's voice now? */
+  byWebsite(text, code = null) {
+    const languages = code ? [code] : toRead(text).map((p) => p.lang);
+    return languages.length > 0 && usesWebsite(languages);
+  },
+  /** A voice chosen in the settings for a language: the website's ("web:…"), or one of this device. */
+  chooseVoice(language, uri) {
+    websiteVoice.stop();
+    const website = String(uri).startsWith('web:');
+    settings.voiceFrom = website ? 'website' : 'auto';
+    store.set('voiceFrom', settings.voiceFrom);
+    if (website) {
+      settings.websiteVoices = { ...settings.websiteVoices, [language]: uri.slice(4) };
+      store.set('websiteVoices', settings.websiteVoices);
+      websiteVoice.downUntil = 0;
+      return;
+    }
+    Object.keys(silent).forEach((l) => { delete silent[l]; }); // (tried again)
+    if (language === 'en') this.setVoice(uri);
+    else if (language === 'zh') this.setChineseVoice(uri);
+    else this.setTranslationVoice(language, uri);
+  },
+  /** "No sound?": from now on the website's voices read everything. */
+  readByWebsite() {
+    settings.voiceFrom = 'website';
+    store.set('voiceFrom', 'website');
+    websiteVoice.downUntil = 0;
+    websiteVoice.unlock();
+    listeners.forEach((fn) => fn(voices));
+  },
+  /** Get a text ready when the website reads it (the next sentence, while this one is read). */
+  /** What the website's voice is asked for to read this text: [{lang, text}] (prepare.py makes the same on the server). */
+  parts(text) { return partsOf(toRead(text)); },
+  prepare(text) {
+    const queue = toRead(text);
+    return queue.length && usesWebsite(queue.map((p) => p.lang)) ? websiteVoice.prepare(partsOf(queue), settings.websiteVoices) : Promise.resolve(false);
+  },
+  prepareTranslation(text, code) {
+    return text && usesWebsite([code]) ? websiteVoice.prepare([{ lang: code, text }], settings.websiteVoices) : Promise.resolve(false);
+  },
+
   setVoice(uri) { settings.voiceURI = uri; store.set('voice', uri); },
   setChineseVoice(uri) { settings.chineseVoiceURI = uri; store.set('mandarinVoice', uri); },
   /** key: where it is kept (Chinese books keep their own: see main.js). */
   setLanguageMode(mode, key = 'speechLanguageMode') { settings.languageMode = mode; store.set(key, mode); },
-  setRate(rate) { settings.rate = rate; store.set('rate', rate); },
+  setRate(rate) { settings.rate = rate; store.set('rate', rate); websiteVoice.setRate(rate); },
   setFollow(on) { settings.follow = on; store.set('follow', on); },
   setGap(sec) { settings.gap = sec; store.set('gap', sec); },
   setRepeat(n) { settings.repeat = n; store.set('repeat', n); },
   setTranslationOrder(order) { settings.trOrder = order; store.set('trRead', order); },
 
-  /** The voices that read the translation language `code` (ar, zh-CN …), best first. */
+  /** This device's voices that read the translation language `code` (ar, zh-CN …), best first. */
   translationVoices(code) { return voices.filter((v) => speaksLanguage(v.lang, code)); },
-  /** The voice chosen for that language, else the best one (null: no voice reads it). */
-  translationVoice(code) {
+  /** The voice that reads that language now: the website's, or the device's chosen (or best) one; null: none. */
+  translationVoice(code) { return usesWebsite([code]) ? this.websiteVoice(code) : this.deviceTranslationVoice(code); },
+  deviceTranslationVoice(code) {
     const list = this.translationVoices(code);
     return list.find((v) => v.voiceURI === settings.trVoices[code]) || list[0] || null;
   },
@@ -215,31 +331,34 @@ export const speech = {
   /** Do the current voices report where each word is? (Needed to read many sentences in one go.) */
   reportsWords() {
     return ['en', 'zh'].every((language) => {
-      const v = this.currentVoice(language);
+      const v = this.deviceVoice(language);
       return !v || !noWordEvents.has(v.voiceURI);
     });
   },
   markNoWords() {
-    ['en', 'zh'].forEach((language) => { const v = this.currentVoice(language); if (v) noWordEvents.add(v.voiceURI); });
+    ['en', 'zh'].forEach((language) => { const v = this.deviceVoice(language); if (v) noWordEvents.add(v.voiceURI); });
   },
 
   /**
    * Speak text: English with the English voice, Chinese with the Chinese voice, one after the
    * other. Callbacks: onStart(), onWord(charIndex), onEnd(), onError(err), onFallback(voice),
    * onSkipped(language) (some of it in a language not read: "EN" or "中" chosen), onNoVoice(language)
-   * (no voice of that language on this device); rate: a speed of its own.
+   * (no voice of that language on this device); rate: a speed of its own; onWait() (the website's
+   * voice has to be fetched first), onDeviceSilent() (this device made no sound: the text is to be
+   * asked for again, the website reads it now; without this callback it goes on by itself).
+   * onError's err.error: 'silent', 'website' (with a message), 'touch' (a touch is needed first) …
    * Returns false when speech is not available.
    */
   speak(text, cb = {}) {
-    if (!synth || !text) return false;
+    if (!this.supported || !text) return false;
     const gen = ++generation;
     unlock();
+    websiteVoice.stop();
     if (!voices.length) refresh();
-    let busy = synth.speaking || synth.pending;
-    synth.cancel();
-    const all = pieces(text), mode = this.languageChoice ? settings.languageMode : 'both';
-    const queue = all.filter((p) => mode === 'both' || p.lang === mode);
-    const skipped = all.find((p) => !queue.includes(p));
+    let busy = !!synth && (synth.speaking || synth.pending);
+    synth?.cancel();
+    const all = pieces(text), queue = toRead(text);
+    const skipped = all.find((p) => !queue.some((q) => q.start === p.start));
     if (skipped) cb.onSkipped?.(skipped.lang);
     if (!queue.length) { // nothing to read in the chosen language
       setTimeout(() => gen === generation && cb.onEnd?.());
@@ -249,6 +368,15 @@ export const speech = {
     const offlineVoice = (language) => languageVoices(language).find((v) => v.localService);
     const tried = new Set(); // the voices that did not speak this piece
     let changed = false;     // a voice other than the chosen one is reading (remembered when it speaks)
+    // This device made no sound for this piece: the website reads from here (else: an error).
+    const noSound = (piece, error) => {
+      if (!websiteVoice.ready) { cb.onError?.({ error, language: piece.lang }); return; }
+      silent[piece.lang] = voices.length;
+      attempt++;
+      synth.cancel();
+      if (cb.onDeviceSilent) { generation++; cb.onDeviceSilent(); return; }
+      readByWebsite(queue.slice(index - 1), gen, cb, (e) => cb.onError?.({ error: e.error === 'touch' ? 'touch' : 'website', message: e.message, language: piece.lang }));
+    };
     const say = (piece, voice) => {
       const mine = ++attempt;
       const u = new SpeechSynthesisUtterance(piece.text);
@@ -267,10 +395,14 @@ export const speech = {
         }
         const other = languageVoices(piece.lang).find((v) => !tried.has(v.voiceURI) && !(piece.lang === 'zh' && chineseKind(v) === 'cantonese'));
         if (other && tried.size < 6) { changed = true; cb.onSwitched?.(other, piece.lang); say(piece, other); return; }
-        cb.onError?.({ error: e?.error || 'silent', language: piece.lang });
+        noSound(piece, e?.error || 'silent');
       };
+      // A phone without voices (or with a speech engine that hangs) says nothing at all: no sound, no error.
+      const patience = !websiteVoice.ready ? 0 : MOBILE ? (voice && !voice.localService ? 7000 : 4000) : voices.length ? 0 : 3000;
+      const watch = patience && setTimeout(() => { if (gen === generation && mine === attempt && !heard) noSound(piece, 'silent'); }, patience);
       u.onstart = () => {
         heard = true;
+        clearTimeout(watch);
         if (changed && voice) { if (piece.lang === 'zh') this.setChineseVoice(voice.voiceURI); else this.setVoice(voice.voiceURI); changed = false; } // (the one that speaks is kept)
         if (gen === generation && !started) { started = true; cb.onStart?.(); }
       };
@@ -279,11 +411,13 @@ export const speech = {
         if (gen === generation && (e.name === 'word' || e.name == null)) cb.onWord?.(piece.start + e.charIndex);
       };
       u.onend = () => {
+        clearTimeout(watch);
         if (gen !== generation || mine !== attempt) return;
         if (!heard && Date.now() - began < 400 && /[\p{L}\p{N}]/u.test(piece.text)) { failed({ error: 'silent' }); return; } // (ended without a sound)
         next();
       };
       u.onerror = (e) => {
+        clearTimeout(watch);
         if (gen !== generation || mine !== attempt || e.error === 'interrupted' || e.error === 'canceled') return;
         failed(e);
       };
@@ -293,7 +427,7 @@ export const speech = {
     const next = () => {
       if (index >= queue.length) { cb.onEnd?.(); return; }
       const piece = queue[index++];
-      let voice = this.currentVoice(piece.lang);
+      let voice = this.deviceVoice(piece.lang);
       if (!voice && voices.length) cb.onNoVoice?.(piece.lang); // (the browser's own voice reads it, if it can)
       if (voice && !voice.localService && !navigator.onLine) {
         // No internet: use an offline (Windows) voice at once instead of waiting for an error.
@@ -302,7 +436,11 @@ export const speech = {
       }
       say(piece, voice);
     };
-    next();
+    if (!usesWebsite(queue.map((p) => p.lang))) { next(); return true; }
+    readByWebsite(queue, gen, cb, (e) => {
+      if (e.error !== 'touch' && synth && (voices.length || !MOBILE) && queue.every((p) => silent[p.lang] !== voices.length)) { next(); return; } // (this device, as well as it can)
+      cb.onError?.({ error: e.error === 'touch' ? 'touch' : 'website', message: e.message, language: queue[0].lang });
+    });
     return true;
   },
 
@@ -312,23 +450,38 @@ export const speech = {
    * no voice reads that language.
    */
   speakTranslation(text, code, cb = {}) {
-    let voice = this.translationVoice(code);
-    if (!synth || !text || !voice) return false;
+    let voice = this.deviceTranslationVoice(code);
+    const byWebsite = usesWebsite([code]);
+    if (!text || (!voice && !byWebsite)) return false;
     const gen = ++generation;
     unlock();
-    let busy = synth.speaking || synth.pending;
-    synth.cancel();
+    websiteVoice.stop();
+    let busy = !!synth && (synth.speaking || synth.pending), attempt = 0;
+    synth?.cancel();
+    const website = (otherwise) => readByWebsite([{ lang: code, text, start: 0 }], gen, cb, otherwise);
+    const failed = (e) => cb.onError?.({ error: e.error === 'touch' ? 'touch' : 'website', message: e.message });
     const offline = () => this.translationVoices(code).find((v) => v.localService);
-    if (!voice.localService && !navigator.onLine && offline()) { voice = offline(); cb.onFallback?.(voice); }
     const say = (v) => {
+      const mine = ++attempt;
       const u = new SpeechSynthesisUtterance(text);
+      let heard = false;
       u.voice = v;
       u.lang = v.lang;
       u.rate = cb.rate ?? settings.rate; // (a speed of its own: e.g. the words of a sentence broken down)
-      u.onboundary = (e) => { if (gen === generation && (e.name === 'word' || e.name == null)) cb.onWord?.(e.charIndex, e.charLength || 0); };
-      u.onend = () => { if (gen === generation) cb.onEnd?.(); };
+      // A phone whose speech says nothing at all: the website reads it (as in speak()).
+      const watch = MOBILE && websiteVoice.ready && setTimeout(() => {
+        if (gen !== generation || mine !== attempt || heard) return;
+        attempt++;
+        silent[code] = voices.length;
+        synth.cancel();
+        website(failed);
+      }, v.localService ? 4000 : 7000);
+      u.onstart = () => { heard = true; clearTimeout(watch); };
+      u.onboundary = (e) => { heard = true; if (gen === generation && mine === attempt && (e.name === 'word' || e.name == null)) cb.onWord?.(e.charIndex, e.charLength || 0); };
+      u.onend = () => { clearTimeout(watch); if (gen === generation && mine === attempt) cb.onEnd?.(); };
       u.onerror = (e) => {
-        if (gen !== generation || e.error === 'interrupted' || e.error === 'canceled') return;
+        clearTimeout(watch);
+        if (gen !== generation || mine !== attempt || e.error === 'interrupted' || e.error === 'canceled') return;
         // An online voice without internet: once more with an offline voice of the language.
         if (!v.localService && offline()) { cb.onFallback?.(offline()); say(offline()); return; }
         cb.onError?.(e);
@@ -336,14 +489,28 @@ export const speech = {
       utter(u, busy);
       busy = false;
     };
+    if (byWebsite) {
+      website((e) => { if (e.error !== 'touch' && voice && silent[code] !== voices.length) say(voice); else failed(e); });
+      return true;
+    }
+    if (!voice.localService && !navigator.onLine && offline()) { voice = offline(); cb.onFallback?.(voice); }
     say(voice);
     return true;
   },
 
   stop() {
     generation++;
+    websiteVoice.stop();
     if (synth) synth.cancel();
   },
 
-  get speaking() { return !!synth && (synth.speaking || synth.pending); },
+  /** Hold the website's voice where it is; false: this device's voice is reading (stop() it, and speak the rest later). */
+  hold() { return websiteVoice.pause(); },
+  /** Go on after hold(); false: it was stopped meanwhile. */
+  goOn() { return websiteVoice.resume(); },
+
+  /** Is a sentence of the website's voice being fetched now? */
+  get fetching() { return websiteVoice.active && !websiteVoice.begun; },
+
+  get speaking() { return websiteVoice.active || (!!synth && (synth.speaking || synth.pending)); },
 };

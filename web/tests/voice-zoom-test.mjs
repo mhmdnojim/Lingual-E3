@@ -33,6 +33,8 @@ try {
     };
     Object.defineProperty(window, 'speechSynthesis', { value: fake, configurable: true });
     window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } }; // (the real one takes only real voices)
+    const ask = window.fetch.bind(window);
+    window.fetch = (url, how) => (String(url) === '/api/say' ? Promise.resolve(new Response('{"error":"not reached"}', { status: 502 })) : ask(url, how));
   });
   await page.goto(BASE);
   await page.waitForFunction(() => !!window.aef);
@@ -60,12 +62,12 @@ try {
   assert.deepEqual(both, ['switched:Working Chinese', 'start', 'end'], JSON.stringify(both));
   assert.equal(await page.evaluate(() => localStorage.getItem('aef3.mandarinVoice')), '"working"', 'the voice that speaks is kept');
 
-  // Only the silent one: reading stops with an error (it does not go on).
+  // Only the silent one: the website's voice is asked; it is not reached either: reading stops with an error (it does not go on).
   await page.evaluate(() => { localStorage.removeItem('aef3.mandarinVoice'); localStorage.setItem('__only', '1'); });
   await page.reload({ waitUntil: 'networkidle0' });
   await page.waitForFunction(() => !!window.aef);
   const only = await run(true);
-  assert.deepEqual(only, ['error:silent:zh'], JSON.stringify(only));
+  assert.deepEqual(only, ['error:website:zh'], JSON.stringify(only));
 
   // Ctrl + wheel: the point of the page under the pointer stays there.
   const disc = await page.evaluate(() => fetch('/api/books?scope=local').then((r) => r.json()));

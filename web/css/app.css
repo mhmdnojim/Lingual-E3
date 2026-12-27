@@ -1628,6 +1628,14 @@ body.off-download_pdf .pdf-download { display: none !important; }
 body.offline-locked { overflow: hidden; }
 .offline-pill { position: fixed; left: 50%; bottom: 14px; z-index: 900; transform: translateX(-50%); padding: 5px 12px; border-radius: 999px; background: var(--surface-3); color: var(--muted); font-size: 12.5px; box-shadow: var(--shadow-sm); pointer-events: none; }
 .offline-pill[hidden] { display: none; }
+/* The open book being kept on this device (js/keep.js): how far it is, at the top right of the page; and a new version of the app. */
+.keep-chip { position: absolute; z-index: 7; top: 10px; right: 16px; display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; background: color-mix(in srgb, var(--surface) 92%, transparent); color: var(--muted); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; box-shadow: var(--shadow-sm); }
+.keep-chip:hover { color: var(--text); }
+.keep-chip .i { width: 14px; height: 14px; }
+.keep-chip[hidden] { display: none; }
+#keep-part { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+#keep-part[hidden] { display: none; }
+.new-version { position: fixed; z-index: 950; left: 50%; top: 112px; transform: translateX(-50%); max-width: calc(100% - 24px); min-height: 40px; padding: 8px 18px; border: 0; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font: inherit; font-weight: 600; cursor: pointer; box-shadow: var(--shadow); }
 /* A student's computer: the website's books (js/library.js renderSite) */
 .site-books { display: grid; gap: 10px; max-width: 760px; }
 .site-book { display: grid; grid-template-columns: 56px 1fr auto; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
@@ -1740,6 +1748,8 @@ body { height: 100dvh; padding-left: env(safe-area-inset-left); padding-right: e
 :where([data-device="phone"]) #reading-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; min-width: 0; }
 :where([data-device="phone"]) .reading-pill .btn.small { font-size: 0; gap: 0; width: 34px; padding: 0; justify-content: center; }
 :where([data-device="phone"]) .reading-pill .btn.small .i { width: 17px; height: 17px; }
+/* (words, no icon: a phone that says it is speaking and makes no sound cannot be noticed by the app) */
+:where([data-device="phone"]) .reading-pill #reading-nosound { width: auto; padding: 0 9px; font-size: 12.5px; white-space: nowrap; flex: none; }
 :where([data-device="phone"]) .follow-back { top: 8px; }
 :where([data-device="phone"]) .reading-pill .btn { padding: 0 10px; }
 /* Adding new words: the category, Flashcards (its icon) and Done (no room for the count). */
@@ -1818,37 +1828,28 @@ body { height: 100dvh; padding-left: env(safe-area-inset-left); padding-right: e
 :where([data-device="tablet"]) .lib-menu button { padding: 10px 12px; }
 :where([data-device="tablet"]) .tree-row { min-height: 40px; font-size: 15px; }
 /* The Text panel beside the page, not over it (an iPad held upright: the page narrower, not hidden). */
-:where([data-device="tablet"]) .panel { position: static; box-shadow: none; }
-/* Too narrow for the top bar in one row (a computer's window under 1280 px; a tablet, with its
-   bigger buttons, under 1350: an iPad upright): two rows — the book, its pages, the zoom, search
-   and the panel above; how to read below (the library: one row, its tools are not there). A phone
-   sideways (little height): one row, scrolled sideways. */
-@media (max-width: 1279px) and (min-height: 500px) {
-  :root:where([data-device="computer"]) { --topbar-h: 96px; }
-  :where([data-device="computer"]) .topbar { flex-wrap: wrap; align-content: center; row-gap: 6px; }
-  :where([data-device="computer"]) .topbar::after { content: ""; order: 3; flex-basis: 100%; height: 0; } /* (the line break) */
-  :where([data-device="computer"]) .tb-group:first-child, :where([data-device="computer"]) .pager { order: 1; }
-  :where([data-device="computer"]) .tb-group:first-child { flex: 1; }
-  :where([data-device="computer"]) .view-tools, :where([data-device="computer"]) .tb-group.end { order: 2; }
-  :where([data-device="computer"]) .tb-group.read-tools { order: 4; padding-left: 0; border-left: 0; }
+:where([data-device="tablet"]) .panel { position: relative; top: auto; bottom: auto; box-shadow: none; }
+/* Too narrow for the top bar in one row (measured: js/device.js sets data-bar="two"; a computer's
+   window under about 1300 px, an iPad upright, a Chinese book's "中+EN"): two rows — the book, its
+   pages, the zoom, search and the panel above; how to read below (the library: one row, its tools
+   are not there). A window with little height (a phone sideways): one row, slid sideways. */
+:where([data-device="computer"][data-bar="one"], [data-device="tablet"][data-bar="one"]) .book-title { min-width: 150px; }
+@media (min-height: 500px) {
+  :root:where([data-device="computer"][data-bar="two"]) { --topbar-h: 96px; }
+  :root:where([data-device="tablet"][data-bar="two"]) { --topbar-h: 100px; }
+  :where([data-bar="two"]:not([data-device="phone"])) .topbar { flex-wrap: wrap; align-content: center; row-gap: 6px; }
+  :where([data-bar="two"]:not([data-device="phone"])) .topbar::after { content: ""; order: 3; flex-basis: 100%; height: 0; } /* (the line break) */
+  :where([data-bar="two"]:not([data-device="phone"])) .tb-group:first-child, :where([data-bar="two"]:not([data-device="phone"])) .pager { order: 1; }
+  :where([data-bar="two"]:not([data-device="phone"])) .tb-group:first-child { flex: 1; }
+  :where([data-bar="two"]:not([data-device="phone"])) .view-tools, :where([data-bar="two"]:not([data-device="phone"])) .tb-group.end { order: 2; }
+  :where([data-bar="two"]:not([data-device="phone"])) .tb-group.read-tools { order: 4; padding-left: 0; border-left: 0; }
 }
-@media (max-width: 1349px) and (min-height: 500px) {
-  :root:where([data-device="tablet"]) { --topbar-h: 100px; }
-  :where([data-device="tablet"]) .topbar { flex-wrap: wrap; align-content: center; row-gap: 6px; }
-  :where([data-device="tablet"]) .topbar::after { content: ""; order: 3; flex-basis: 100%; height: 0; } /* (the line break) */
-  :where([data-device="tablet"]) .tb-group:first-child, :where([data-device="tablet"]) .pager { order: 1; }
-  :where([data-device="tablet"]) .tb-group:first-child { flex: 1; }
-  :where([data-device="tablet"]) .view-tools, :where([data-device="tablet"]) .tb-group.end { order: 2; }
-  :where([data-device="tablet"]) .tb-group.read-tools { order: 4; padding-left: 0; border-left: 0; }
-}
-@media (max-width: 1349px) {
-  :where([data-device="computer"], [data-device="tablet"]) body.lib-open { --topbar-h: 56px; }
-}
-@media (max-width: 1349px) and (max-height: 499px) {
-  :where([data-device="tablet"]) .topbar { overflow-x: auto; scrollbar-width: none; }
-  :where([data-device="tablet"]) .topbar::-webkit-scrollbar { display: none; }
-  :where([data-device="tablet"]) .tb-group { flex: none; }
-  :where([data-device="tablet"]) .book-title { max-width: 150px; }
+:where([data-device="computer"], [data-device="tablet"]) body.lib-open { --topbar-h: 56px; }
+@media (max-height: 499px) {
+  :where([data-bar="two"]:not([data-device="phone"])) .topbar { overflow-x: auto; scrollbar-width: none; }
+  :where([data-bar="two"]:not([data-device="phone"])) .topbar::-webkit-scrollbar { display: none; }
+  :where([data-bar="two"]:not([data-device="phone"])) .tb-group { flex: none; }
+  :where([data-bar="two"]:not([data-device="phone"])) .book-title { max-width: 150px; }
 }
 
 /* Guided migration of books from an old application. */
@@ -2201,3 +2202,37 @@ body.off-public_books :is(.add-who, .share-toggle, .share-box) { display: none !
 .wizard-slide > .design-editor { height: 100%; }
 .wizard-here { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
 @media (prefers-reduced-motion: reduce) { .wizard-track, .wizard-slide[inert] { transition: none; } }
+/* An admin's step: a book's translations and voices got ready on the server (library.js prepareBox) */
+.prep-book { font-weight: 600; margin: 4px 0 10px; }
+.prep-part { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 6px 10px; margin: 8px 0; }
+.prep-part > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+.prep-count { font-weight: 400; color: var(--muted); }
+.prep-find { width: 100%; max-width: 280px; margin: 6px 0; }
+.prep-langs { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 12px; max-height: 220px; overflow: auto; padding: 2px; }
+.prep-langs .check { margin: 0; min-height: 32px; }
+.prep-voice-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); align-items: center; gap: 6px 12px; margin: 8px 0; }
+.prep-voice-row > b { grid-column: 1 / -1; }
+.prep-voice { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.prep-voice .select { flex: 1; min-width: 0; }
+.prep-what { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 10px 0 4px; }
+.prep-what .check { margin: 0; min-height: 32px; }
+.prep-steps { display: grid; gap: 8px; margin-top: 8px; }
+.prep-step .rec-progress { margin: 4px 0 0; }
+.prep-step .rec-progress div { background: #1d9a69; }
+.prep-step-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+
+/* Phones: the top bar in two rows, never three (a third row was cut off at the top). The second row is
+   one line: the settings first, then how to read, then the other tools, slid sideways when they do not
+   all fit (the end fades: there is more); search and help stay at its right. */
+:where([data-device="phone"]) .read-tools { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+  padding-right: 16px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); }
+:where([data-device="phone"]) .read-tools::-webkit-scrollbar { display: none; }
+:where([data-device="phone"]) .read-tools > * { flex: none; }
+:where([data-device="phone"]) .read-tools #btn-voice { order: -1; }
+:where([data-device="phone"]) .tb-group.end { flex-wrap: nowrap; flex: none; }
+/* The settings beside a narrow screen (a phone sideways): its tabs slide, its rows wrap. */
+#voice-pop { max-width: calc(100vw - 16px); }
+#voice-pop .pop-tabs { overflow-x: auto; scrollbar-width: none; }
+#voice-pop .pop-tabs::-webkit-scrollbar { display: none; }
+.voice-offline-tools { flex-wrap: wrap; }
+.voice-offline-tools .voice-offline-status { flex: 0 1 auto; min-width: 0; }

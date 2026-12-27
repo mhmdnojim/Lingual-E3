@@ -341,6 +341,13 @@ export class Recordings {
     } finally { this.bookVoiceBusy = false; }
   }
 
+  /** The voice of every page of the book (keep.js: the book is being kept on this device). */
+  async copyWholeBookVoice(book) {
+    if (this.app.book?.slug !== book.slug) return;
+    this.wholeBookVoice = book.slug;
+    try { await this.syncBookVoice(); } finally { this.wholeBookVoice = null; }
+  }
+
   async copyBookVoice() {
     const book = this.app.book, slug = book?.slug, views = (this.app.views || []).filter((v) => v.book.slug === slug);
     if (!slug || !views.length) return;
@@ -362,7 +369,7 @@ export class Recordings {
       this.forgetRecording(item.id, { keepServer: true });
       changed = true;
     }
-    const paths = new Set(views.map((v) => v.page.path));
+    const paths = new Set((this.wholeBookVoice === slug ? book.pages : views.map((v) => v.page)).map((p) => p.path));
     for (const summary of entry.list) {
       if (this.offlineItems.has(summary.id) || this.bookVoiceSkip.has(summary.id) || !(summary.paths || [summary.path]).some((p) => paths.has(p))) continue;
       const base = `/api/book-voice/${encodeURIComponent(slug)}/${summary.id}`;

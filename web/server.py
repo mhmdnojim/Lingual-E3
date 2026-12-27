@@ -88,6 +88,16 @@ New words (flashcards, see words.py; each user has their own on a website)
     GET    /api/words    POST /api/words {items}    PUT /api/words/<id> {known}    DELETE /api/words/<id>
     POST   /api/words/categories {name}    DELETE /api/words/categories/<id>
 
+Reading aloud for a browser without voices (tts.py)
+    POST   /api/say {parts: [{lang, text}], voices}   the sentence as sound, with the time of every word
+    GET    /api/books/<id>/prepare   POST …/prepare {langs, voices, sentences, words, readTranslations}
+    POST   …/prepare/stop   DELETE …/prepare   (an admin: every sentence and word of a book translated
+           and read aloud by up to 3 voices, kept on the server: prepare.py)
+
+Books kept on a device (js/keep.js)
+    GET    /api/books/<id>/texts?from=0&count=40   the words of many pages at once
+    GET    /api/version?files=1                    the app's files and the name of this version of them (sw.js)
+
 Translations (translate.py)
     GET    /api/tr-languages    POST /api/translate    POST /api/translate-word
     (each with {lang, from}: from the book's language, 'zh-Hans' …; '' = English, into lang)
@@ -114,6 +124,7 @@ Other options: --port 8765, --no-browser, --host, --password (the PIN of --lan).
 """
 import argparse
 import base64
+import hashlib
 import io
 import json
 import os
@@ -142,6 +153,7 @@ import db
 import devices
 import ids
 import library
+import prepare
 import layout_ai
 import migration
 import ocr
@@ -161,7 +173,7 @@ import words
 
 # Raise when the app needs new server features; web/js/main.js checks it (NEEDS_API) and asks
 # to restart the app if an older server is still running.
-API_VERSION = 46  # 46: keep Google sign-in sessions readable alongside Google's own cookies
+API_VERSION = 47  # 47: /api/say, the website reads a sentence aloud (browsers without voices)
 
 # The agent id is not a secret. The ElevenLabs API key, when needed for a private
 # agent, stays in server-config.json and is never sent to the browser.
@@ -186,7 +198,7 @@ API_WORD = re.compile(r'^/api/words/(w[0-9a-f]{12})$')
 API_WORD_CATEGORY = re.compile(r'^/api/words/categories(?:/(def|common|c[0-9a-f]{8}))?$')
 API_JOB = re.compile(r'^/api/jobs/([0-9a-f]{12})$')
 API_BOOK = re.compile(r'^/api/books/(\w{1,20})$')
-API_BOOK_PART = re.compile(r'^/api/books/(L[0-9a-f]{10})/(source|make|job|report|preview|layouts|designs|boxes|layout|layout-ai|pictures|tracks|buttons|contents)(?:/([\w-]{1,20}))?$')
+API_BOOK_PART = re.compile(r'^/api/books/(L[0-9a-f]{10})/(source|make|job|report|preview|layouts|designs|boxes|layout|layout-ai|pictures|tracks|buttons|contents|texts|prepare)(?:/([\w-]{1,20}))?$')
 LIB_PDF = re.compile(r'^/lib/(L[0-9a-f]{10})/book\.pdf$')
 API_ADMIN_BOOK = re.compile(r'^/api/admin/books/(L[0-9a-f]{10})$')
 API_BRANCH = re.compile(r'^/api/branches(?:/(\d{1,9})(/copy)?)?$')
@@ -375,6 +387,29 @@ def disc_full(b):
                 'pages': [{**p, 'w': 1984, 'h': 2496, 'img': f"{data}/pages/{b['slug']}/{p['path']}.webp",
                            'thumb': f"{data}/thumbs/{b['slug']}/{p['path']}.webp"} for p in b['pages']]})
     return out
+
+
+_app_files = (0.0, '', [])
+
+
+def app_files():
+    """(build, files): the app's own files (pages, code, styles, icons, fonts) and a name for this very
+    version of them, so a device keeps all of one version and never a mixture."""
+    global _app_files
+    at, build, files = _app_files
+    if files and time.monotonic() - at < 5:
+        return build, files
+    found = []
+    for folder_, ends in (('', ('index.html', 'manifest.webmanifest')), ('css', ('.css',)), ('js', ('.js',)), ('icons', ('.svg', '.png')), ('fonts', ('.ttf', '.woff2'))):
+        here = os.path.join(WEB, folder_)
+        if os.path.isdir(here):
+            for name in sorted(os.listdir(here)):
+                if name.endswith(ends) and os.path.isfile(os.path.join(here, name)):
+                    st = os.stat(os.path.join(here, name))
+                    found.append((f"/web/{folder_ + '/' if folder_ else ''}{name}", st.st_mtime_ns, st.st_size))
+    build = hashlib.sha256(json.dumps([API_VERSION, found]).encode()).hexdigest()[:16]
+    _app_files = (time.monotonic(), build, [f[0] for f in found])
+    return build, _app_files[2]
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -931,6 +966,19 @@ class Handler(SimpleHTTPRequestHandler):
             if not self.book_access(m.group(1)):
                 return self.send_json({'error': 'This book does not exist, or is not shared.'}, 404)
             return self.send_json(library.contents_of(library.get(m.group(1))))
+        if m and m.group(2) == 'texts':  # ?from=0&count=40: the words of many pages, kept on the device (js/keep.js)
+            if not self.book_access(m.group(1)):
+                return self.send_json({'error': 'This book does not exist, or is not shared.'}, 404)
+            try:
+                start, count = (int(query.get(k, [d])[0]) for k, d in (('from', '0'), ('count', '40')))
+            except ValueError:
+                return self.denied('bad pages', 400)
+            return self.send_json(library.texts(library.get(m.group(1)), start, count))
+        if m and m.group(2) == 'prepare':  # (an admin: the book's translations and voices got ready on the server)
+            b = library.get(m.group(1))
+            if not (b and u and u['admin']):
+                return self.denied()
+            return self.send_json(prepare.status(b))
         if m and m.group(2) == 'job':
             b = library.get(m.group(1))
             if not library.can_edit(b, u):
@@ -1257,6 +1305,26 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.need_account() if not u else self.denied()
             if part in ('pictures', 'buttons') and not self.feature('correction'):
                 return None
+            if part == 'prepare':  # every sentence and word translated and read aloud, kept on the server (prepare.py)
+                if not u['admin']:
+                    return self.denied()
+                if method == 'DELETE':
+                    prepare.forget(b)
+                    return self.send_json(prepare.status(b))
+                if method == 'POST' and m.group(3) == 'stop':
+                    prepare.stop(b['id'])
+                    return self.send_json(prepare.status(b))
+                if method == 'POST' and not m.group(3):
+                    if tts.missing_packages('en-US-AriaNeural'):
+                        return self.send_json({'error': 'The voices are not installed on the server (python -m pip install edge-tts).'}, 503)
+                    body = self.read_body()
+                    if body is None:
+                        return None
+                    try:
+                        return self.send_json(prepare.start(b, body))
+                    except ValueError as e:
+                        return self.send_json({'error': str(e)}, 400)
+                return self.denied('bad request', 400)
             if part is None and method == 'PUT':
                 body = self.read_body()
                 if body is None:
@@ -1478,7 +1546,8 @@ class Handler(SimpleHTTPRequestHandler):
         if path == '/api/migrations' or path.startswith('/api/migrations/'):
             return self.migration_api('GET', path)
         if path == '/api/version':
-            return self.send_json({'api': API_VERSION})
+            build, files = app_files()  # (sw.js keeps the app's files of one version together)
+            return self.send_json({'api': API_VERSION, 'build': build, **({'files': files} if query.get('files') == ['1'] else {})})
         m = API_SHARE.match(path)
         if m and m.group(2) and not m.group(3):  # what a link gives: seen before logging in
             info = library.share_info(m.group(2))
@@ -1616,6 +1685,49 @@ class Handler(SimpleHTTPRequestHandler):
                 index = [{'p': e['p'], 't': fixed.get(e['p'], e['t'])} for e in index]
             return self.send_json(index)
         return self.api_get_audio(path, query)
+
+    def say(self):
+        """POST /api/say {parts: [{lang, text}], voices: {lang: id}}: a sentence read by the website, for a
+        browser without a voice of its own. The answer: 4 bytes (the length of the JSON), the JSON
+        {seconds, words: [[start, part, offset, length]]}, the MP3."""
+        body = self.read_body(64 * 1024)
+        if body is None:
+            return None
+        parts, voices = (body.get('parts'), body.get('voices')) if isinstance(body, dict) else (None, None)
+        try:  # (read before, or got ready for the whole book: at once, and not counted)
+            kept = tts.say_kept(parts, voices)
+        except ValueError as e:
+            return self.send_json({'error': str(e)}, 400)
+        except RuntimeError:
+            kept = None
+        if kept:
+            return self.send_said(*kept, 'kept')
+        missing = tts.missing_packages('en-US-AriaNeural')
+        if missing:
+            return self.send_json({'error': f'Install it first: python -m pip install {missing}'}, 503)
+        if MODE == 'public':
+            user = self.user()
+            if accounts.limited('say', str(user['id']) if user else self.client_ip(), 2400 if user else 300, 3600):
+                return self.send_json({'error': 'Very much was read in this hour. Try again later.'}, 429)
+        try:
+            info, audio = tts.say(parts, voices)
+        except ValueError as e:
+            return self.send_json({'error': str(e)}, 400)
+        except Exception as e:  # (Microsoft refused, or is not reached)
+            print(f'say: {type(e).__name__}: {e}', file=sys.stderr)
+            return self.send_json({'error': 'The website’s voice cannot be reached now.'}, 502)
+        return self.send_said(info, audio, 'made')
+
+    def send_said(self, info, audio, how):
+        head = json.dumps(info, separators=(',', ':')).encode('utf-8')
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/octet-stream')
+        self.send_header('Content-Length', str(4 + len(head) + len(audio)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Said', how)  # (kept: read before, or got ready for the book; made: now)
+        self.end_headers()
+        self.wfile.write(len(head).to_bytes(4, 'big') + head + audio)
+        return None
 
     def api_get_audio(self, path, query):
         if path == '/api/tr-languages':
@@ -1848,6 +1960,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.post_translate(path)
         if path == '/api/picture-ai':
             return self.picture_ai('POST')
+        if path == '/api/say':
+            return self.say()
         if path == '/api/pinyin':
             if not self.feature('breakdown'):
                 return None
@@ -2386,13 +2500,16 @@ class Handler(SimpleHTTPRequestHandler):
         if not isinstance(req, dict):
             return self.denied('bad request', 400)
         # Only what goes to the translator counts: checking what is saved (cachedOnly) reads the disk.
+        # (keep: a device gets the translations of the book being read before they are asked for: a
+        # count of its own, so it never uses up what the reader may ask for.)
+        keep = bool(req.get('keep'))
         if MODE == 'public' and not req.get('cachedOnly'):
             who = f"u{self.user()['id']}" if self.user() else self.client_ip()
-            if accounts.limited('translate', who, 600 if self.user() else 200, 3600):
+            if accounts.limited('translate-keep' if keep else 'translate', who, 600 if self.user() else 200, 3600):
                 return self.send_json({'error': 'Too many translations from here. Try again in a while.'}, 429)
         try:
             src = str(req.get('from') or 'en')  # the book's language: what is translated from
-            if MODE == 'public' and not req.get('cachedOnly'):
+            if MODE == 'public' and not req.get('cachedOnly') and not keep:
                 stats.count(self.user(), 'translations')
             if path == '/api/translator':  # the Translator page: a free text, not tied to a book
                 return self.send_json({'text': translate.translate_text(req.get('text'), str(req.get('lang', '')), src)})
@@ -2641,6 +2758,8 @@ def main():
     remade = library.resegment_books()  # (once: books made before sentences were cut as now)
     if remade:
         print(f'Sentences made again on {remade} pages: Chinese and English are a sentence each.')
+    if not STUDENT:
+        prepare.resume()  # (books being got ready for their readers when the server stopped: they go on)
     server = None
     for port in range(args.port, args.port + (1 if MODE == 'public' else 20)):
         try:

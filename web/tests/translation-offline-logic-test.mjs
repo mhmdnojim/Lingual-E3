@@ -80,7 +80,9 @@ globalThis.fetch = async (url, options) => {
 let source = await readFile(new URL('../js/translation.js', import.meta.url), 'utf8');
 source = source.replace("import { $, $$, el, icon, store, toast } from './util.js';",
   () => 'const { $, $$, el, icon, store, toast } = globalThis.translationTestUtil;')
-  .replace("'./pagetext.js'", JSON.stringify(pageTextURL));
+  .replace("'./pagetext.js'", JSON.stringify(pageTextURL))
+  // (nothing is kept on this device here: every answer is the server's)
+  .replace("import { kept } from './keep.js';", 'const kept = { json: async () => null, answer: async () => null, keep() {} };');
 source += '\n//# sourceURL=translation-fixture.js';
 const { Translator } = await import(moduleURL(source));
 const doc = { words: [], sent: [], clause: [], blocks: [] };

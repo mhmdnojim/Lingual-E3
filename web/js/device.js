@@ -112,8 +112,43 @@
     },
     /** fn(device) whenever the layout changes. */
     onChange: function (fn) { listeners.push(fn); },
+    /** Measure the top bar again (one row or two). */
+    fitBar: function () { laterBar(); },
   };
   apply();
+
+  // ---------------------------------------------------------------- The top bar: one row, or two
+
+  // A computer's or a tablet's top bar is one row when all of it fits, else two (the book, its pages,
+  // the zoom, search and the panel above; how to read below; a window with little height: one row,
+  // slid sideways). It is measured, not guessed from the width: it fits whatever the window, the book
+  // (a Chinese one has "中+EN" too) or the size of the text. data-bar="one|two" on <html>.
+  var bar = null, barPending = 0;
+  function fitBar() {
+    barPending = 0;
+    if (current === 'phone') { root.removeAttribute('data-bar'); return; }
+    bar = bar && bar.isConnected ? bar : document.querySelector('.topbar');
+    if (!bar) return;
+    root.setAttribute('data-bar', 'one');
+    root.setAttribute('data-bar', bar.scrollWidth > bar.clientWidth + 1 ? 'two' : 'one');
+  }
+  function laterBar() {
+    if (!barPending) barPending = (window.requestAnimationFrame || setTimeout)(fitBar);
+  }
+  // (before the page is drawn: a guess from the width; measured once the top bar is there)
+  if (current !== 'phone') root.setAttribute('data-bar', (document.documentElement.clientWidth || window.innerWidth) < (current === 'tablet' ? 1350 : 1280) ? 'two' : 'one');
+  listeners.push(laterBar);
+  window.addEventListener('resize', laterBar);
+  function watchBar() {
+    fitBar();
+    var top = document.querySelector('.topbar');
+    if (top && window.MutationObserver) {
+      new MutationObserver(laterBar).observe(top, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'class', 'style'] });
+      new MutationObserver(laterBar).observe(document.body, { attributes: true, attributeFilter: ['class'] }); // (the library opened or closed)
+    }
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(laterBar);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchBar); else watchBar();
 
   // ---------------------------------------------------------------- What older browsers lack
 

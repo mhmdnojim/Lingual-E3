@@ -67,8 +67,8 @@ try {
   assert.equal(await page.$$eval('.wizard-steps', (n) => n.length), 1, 'one list of steps');
   assert.equal(await page.$('.design-editor .wizard-steps'), null, '(not inside the editor)');
   const steps = await stepsOf();
-  assert.deepEqual(steps.map((s) => s.t), ['Add the file', 'Check the pages', 'Build the book', 'Audio & video', 'Voice & sharing', 'Finish']);
-  assert.deepEqual(steps.map((s) => s.cls), ['done', 'now', 'next', 'next', 'next', 'next']);
+  assert.deepEqual(steps.map((s) => s.t), ['Add the file', 'Check the pages', 'Build the book', 'Audio & video', 'Voice & sharing', 'Translations & voices', 'Finish'], '(an admin: Translations & voices too)');
+  assert.deepEqual(steps.map((s) => s.cls), ['done', 'now', 'next', 'next', 'next', 'next', 'next']);
   assert.deepEqual(await shown(), ['layout']);
   assert.equal(await slideAt(), 'translateX(-100%)');
   const saved = async () => Object.keys((await api('GET', `/api/books/${book.id}/designs`)).pageAreas || {});
@@ -84,7 +84,7 @@ try {
   await page.waitForFunction(() => /The book is ready/.test(document.querySelector('.wizard-slide[data-step="build"]')?.textContent || ''), { timeout: 120000 });
   assert.deepEqual(await shown(), ['build']);
   assert.equal(await slideAt(), 'translateX(-200%)', 'the build page slid in');
-  assert.deepEqual((await stepsOf()).map((x) => x.cls), ['done', 'done', 'now', 'next', 'next', 'next'], 'the build step is the one now');
+  assert.deepEqual((await stepsOf()).map((x) => x.cls), ['done', 'done', 'now', 'next', 'next', 'next', 'next'], 'the build step is the one now');
   const tap = (sel) => page.evaluate((q) => document.querySelector(q).click(), sel);
   const shot = (name) => (process.env.SHOTS ? page.screenshot({ path: `${process.env.SHOTS}/${name}.png` }) : null); // (SHOTS=folder: pictures to look at)
   await shot('wizard-1-build');
@@ -98,15 +98,19 @@ try {
   assert.deepEqual(await shown(), ['voice']);
   assert.equal((await stepsOf())[4].cls, 'now');
   await tap('.wizard-slide[data-step="voice"] [data-act="next"]');
-  assert.deepEqual(await shown(), ['done']);
+  assert.deepEqual(await shown(), ['prepare'], 'an admin: Translations & voices after Voice & sharing');
   assert.equal(await slideAt(), 'translateX(-500%)');
-  assert.deepEqual((await stepsOf()).slice(0, 5).map((s) => s.cls), ['done', 'done', 'done', 'done', 'done']);
-  console.log('PASS: build, audio & video, voice & sharing, finish: each a page that slides in');
+  await page.waitForSelector('.wizard-slide[data-step="prepare"] .prep-langs', { timeout: 20000 });
+  await tap('.wizard-slide[data-step="prepare"] [data-act="next"]');
+  assert.deepEqual(await shown(), ['done']);
+  assert.equal(await slideAt(), 'translateX(-600%)');
+  assert.deepEqual((await stepsOf()).slice(0, 6).map((s) => s.cls), ['done', 'done', 'done', 'done', 'done', 'done']);
+  console.log('PASS: build, audio & video, voice & sharing, translations & voices, finish: each a page that slides in');
 
   // ---- Previous slides back; the steps above open any step; the page layouts open again.
   await tap('.wizard-slide[data-step="done"] [data-act="back"]');
-  assert.deepEqual(await shown(), ['voice']);
-  assert.equal(await slideAt(), 'translateX(-400%)', 'back: the other way');
+  assert.deepEqual(await shown(), ['prepare']);
+  assert.equal(await slideAt(), 'translateX(-500%)', 'back: the other way');
   await page.evaluate(() => document.querySelector('.wizard-step[data-step="layout"] .wizard-link').click());
   assert.deepEqual(await shown(), ['layout']);
   assert.equal((await stepsOf())[1].cls, 'now');

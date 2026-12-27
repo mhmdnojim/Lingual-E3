@@ -56,6 +56,10 @@ export const HELP = {
   'data-scope:mine': { d: 'Your own books, private ones too. Only you (and the site admins) can see a private book.', use: ['Open one, or press “Add a book”.'] },
   'data-scope:admin': { d: 'The admin page: users, books and reports, giving books to users, plans, statistics and API keys.', use: ['Choose a part at the top.'] },
   // ---- The reading bar and the panel
+  'keep-on': { d: 'A book open for 10 seconds is downloaded while you read: the words of all its pages, their pictures, the translations and the sounds. After that its pages open at once, also without internet.', use: ['Leave it on to open books faster.', 'Switch it off to use less data and less space on this device.'] },
+  'keep-remove': { d: 'Takes the downloaded books off this device, to free its space. Nothing is deleted from your library.', use: ['Press it once.'] },
+  'keep-chip': { d: 'The open book is being downloaded to this device; the number says how far it is. You can go on reading.', use: ['Tap it to hold the download, tap again to go on.'] },
+  'reading-nosound': { d: 'For a phone that shows it is reading but makes no sound: the website’s own voice reads instead, from this sentence on.', use: ['Tap it once; from then on the website’s voice reads.', 'To go back, choose a voice of the device in Settings → Voice.'] },
   'reading-follow': { d: 'Makes the page scroll by itself to the sentence being read, so you do not have to look for it.', use: ['Click to switch it on or off (or press F).'] },
   'read-area': { d: 'Reads only a part of the page: you draw a box and the sentences in it are read aloud.', use: ['Click it, drag a box on the page, let go.', 'Press Esc to stop.'] },
   'tr-toggle': { d: 'Shows the translation of every sentence of the page under the sentence.', use: ['Click (or press L) to show, again to hide.'] },

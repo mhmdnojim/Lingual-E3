@@ -2,6 +2,7 @@
 // invisible word targets and highlight rectangles, and the hotspot buttons.
 import { PageText } from './pagetext.js';
 import { el, icon } from './util.js';
+import { kept } from './keep.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 export const HOLD_MS = 500; // a finger held this long on a sentence (not moving): "hold" (the sentence broken down)
@@ -75,14 +76,21 @@ export class PageView {
 
   get textUrl() { return `/api/text/${this.book.slug}/${this.page.path}`; }
 
-  /** Load the page text: the corrected version if there is one, else the OCR text. */
+  /**
+   * Load the page text: the corrected version if there is one, else the OCR text. The one kept on
+   * this device is shown at once; the server's, when it is another one, follows (hooks.onNewText).
+   * checking: the server has not answered yet (the editor waits for it: this.fresh).
+   */
   async loadText() {
-    let doc = null;
-    try {
-      const r = await fetch(this.textUrl, { cache: 'no-store' });
-      if (r.ok) doc = await r.json();
-    } catch { /* server not reachable */ }
-    this.applyDoc(doc);
+    const ask = fetch(this.textUrl, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [401, 403, 404].includes(r.status) ? null : undefined)).catch(() => undefined);
+    const old = this.book.library ? await kept.json(this.textUrl) : null;
+    if (!old) { this.applyDoc((await ask) ?? null); return this; }
+    this.applyDoc(old);
+    this.checking = true;
+    this.fresh = ask.then((doc) => {
+      this.checking = false;
+      if (doc !== undefined && this.doc === old && JSON.stringify(doc) !== JSON.stringify(old)) this.hooks.onNewText?.(this, doc);
+    });
     return this;
   }
 

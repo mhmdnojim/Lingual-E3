@@ -12,10 +12,14 @@ import { el } from './util.js';
 import { openDialog } from './media.js';
 
 export const STEPS = [['file', 'Add the file'], ['layout', 'Check the pages'], ['build', 'Build the book'],
-  ['media', 'Audio & video'], ['voice', 'Voice & sharing'], ['done', 'Finish']];
+  ['media', 'Audio & video'], ['voice', 'Voice & sharing'], ['prepare', 'Translations & voices'], ['done', 'Finish']];
+/** The number of each step (wizard.show(STEP.media) …). */
+export const STEP = Object.fromEntries(STEPS.map(([key], i) => [key, i]));
 
 export class Wizard {
-  constructor(title) {
+  /** hidden: the keys of steps not shown (only an admin has "Translations & voices"). */
+  constructor(title, { hidden = [] } = {}) {
+    this.hidden = new Set(hidden.map((key) => STEP[key]));
     this.index = 0;
     this.done = new Set(); // steps shown as done (✓) whatever the one open
     this.visited = new Set([0]);
@@ -50,9 +54,16 @@ export class Wizard {
     this.draw();
   }
 
+  /** The step after (or before: -1) step i that is shown. */
+  near(i, by = 1) {
+    let k = i + by;
+    while (this.hidden.has(k)) k += by;
+    return k;
+  }
+
   /** Slide to step i: the page before goes out on the left (going on) or on the right (going back). */
   show(i) {
-    if (i < 0 || i >= STEPS.length) return;
+    if (i < 0 || i >= STEPS.length || this.hidden.has(i)) return;
     this.index = i;
     if (i > 0) this.visited.add(i); // (a step opened once shows as done when another is open)
     this.track.style.transform = `translateX(-${i * 100}%)`;
@@ -67,15 +78,18 @@ export class Wizard {
 
   /** The steps above the pages: the one now marked, the done ones with a tick, those that can be opened as buttons. */
   draw() {
+    let shown = 0;
     this.header.replaceChildren(...STEPS.map(([key, label], i) => {
+      if (this.hidden.has(i)) return null;
+      shown++;
       const state = i === this.index ? 'now' : i < this.index || this.done.has(i) || this.visited.has(i) ? 'done' : 'next';
       const last = i === STEPS.length - 1;
-      const inside = [el('span', { class: 'wizard-n' }, state === 'done' || (last && state === 'now') ? '✓' : String(i + 1)), el('span', { class: 'wizard-t' }, label)];
+      const inside = [el('span', { class: 'wizard-n' }, state === 'done' || (last && state === 'now') ? '✓' : String(shown)), el('span', { class: 'wizard-t' }, label)];
       return el('li', { class: `wizard-step ${state}`, dataset: { step: key }, ...(state === 'now' ? { 'aria-current': 'step' } : {}) },
         state !== 'now' && this.canGo(i)
           ? el('button', { type: 'button', class: 'wizard-link', title: `Go to: ${label}`, onclick: () => this.onGo(i) }, ...inside)
           : el('span', { class: 'wizard-label' }, ...inside));
-    }));
+    }).filter(Boolean));
   }
 }
 

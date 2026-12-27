@@ -1013,9 +1013,10 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       }
       const sentence = queue[cursor++];
       focusPlayingSentence(sentence);
-      if (!speech.speak(sentence.text, { onEnd: next, onError: () => {
+      if (queue[cursor]) speech.prepare(queue[cursor].text); // (the website's voice: the next one is fetched now)
+      if (!speech.speak(sentence.text, { onEnd: next, onError: (e) => {
         if (run !== speechRun) return;
-        speaking = false; activeSentenceId = null; status.textContent = 'Speech playback stopped because the selected voice could not read this sentence.'; renderAll();
+        speaking = false; activeSentenceId = null; status.textContent = e?.message || 'Speech playback stopped because the selected voice could not read this sentence.'; renderAll();
       } })) {
         speaking = false; activeSentenceId = null; status.textContent = 'This browser does not support speech playback.'; renderAll();
       }
@@ -1024,7 +1025,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     const hasNatural = speech.voices.some((v) => /natural/i.test(v.name));
     status.textContent = `Reading ${queue.length - cursor} sentence${queue.length - cursor === 1 ? '' : 's'} in the area order, each one highlighted as it is read. `
       + (voice ? `Voice: “${voice.name}”${/natural/i.test(voice.name) ? ' (natural)' : ''}. ` : '')
-      + (!hasNatural && speech.voices.length ? 'No “Natural” voice is installed in this browser: Microsoft Edge has them (choose one in the app’s voice settings). ' : '')
+      + (!hasNatural && !voice?.website && speech.voices.length ? 'No “Natural” voice is installed in this browser: Microsoft Edge has them (choose one in the app’s voice settings). ' : '')
       + 'Press ▶ by a sentence in the list to start from it.';
     renderAll();
     next();

@@ -12,7 +12,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.evaluateOnNewDocument(() => {
     window.spoken = [];
-    speechSynthesis.speak = (u) => { window.spoken.push(u.text); setTimeout(() => u.onend?.({}), 30); };
+    speechSynthesis.speak = (u) => { window.spoken.push(u.text); setTimeout(() => u.onstart?.({}), 5); setTimeout(() => u.onend?.({}), 30); };
   });
   await page.goto(BASE + '#/1705/25', { waitUntil: 'networkidle0' });
   await sleep(1200);

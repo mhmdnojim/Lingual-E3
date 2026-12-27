@@ -6,10 +6,11 @@ import { openDialog as showDialog, closeDialog } from './media.js';
 import { designEditor, framed } from './designs.js';
 import { speechDialog } from './transcription.js';
 import { speech } from './speech.js';
+import { kept } from './keep.js';
 import { requestAILayout } from './layout-ai.js';
 import { usersAdmin } from './admin-users.js';
 import { permissionsAdmin } from './admin-permissions.js';
-import { Wizard, wizardPage } from './wizard.js';
+import { Wizard, wizardPage, STEP } from './wizard.js';
 import { giveBooksPanel, giveBooksLoad } from './give-books.js';
 import { plansAdmin, plansDialog } from './plans.js';
 import { servicesAdmin } from './admin-services.js';
@@ -204,6 +205,7 @@ export class Library {
     this.drag = null; // the branch or book being dragged
     this.query = '';
     this.gen = 0;
+    this.shownOnce = new Set(); // the tabs shown since the app was opened (the first time: the books kept on this device, at once)
     this.bind();
   }
 
@@ -316,17 +318,35 @@ export class Library {
           el('button', { class: 'btn', onclick: () => this.accountDialog('login') }, 'Log in'))));
       return;
     }
+    const url = `/api/books?scope=${this.scope}&q=${encodeURIComponent(this.query)}`;
+    const ask = Promise.all([api('GET', url), api('GET', '/api/branches')]);
+    ask.catch(() => {}); // (told below)
+    // The first time: the books kept on this device, at once; then the server's list, if it is another one.
+    const first = !this.shownOnce.has(this.scope) && !this.query;
+    this.shownOnce.add(this.scope);
+    const before = first ? await Promise.all([kept.json(url), kept.json('/api/branches')]) : [];
+    if (gen !== this.gen) return;
+    const atOnce = before[0] && before[1] && !before[0].some((b) => b.status === 'working');
+    if (atOnce) this.renderBooks(gen, ...before);
     let books, list;
     try {
-      [books, list] = await Promise.all([api('GET', `/api/books?scope=${this.scope}&q=${encodeURIComponent(this.query)}`),
-        api('GET', '/api/branches')]);
+      [books, list] = await ask;
     } catch (e) {
+      if (atOnce && !e.status) return; // (no internet: the ones kept)
       if (gen === this.gen) body.replaceChildren(this.me.subscription?.required
         && (!this.user || !this.me.subscription.active)
         ? this.subscriptionEmptyState(e.message) : el('div', { class: 'lib-empty' }, e.message));
       return;
     }
-    if (gen !== this.gen) return;
+    if (gen !== this.gen || (atOnce && JSON.stringify([books, list]) === JSON.stringify(before))) return;
+    const top = body.scrollTop;
+    this.renderBooks(gen, books, list);
+    if (atOnce) body.scrollTop = top;
+  }
+
+  /** The books and branches of a tab drawn. */
+  renderBooks(gen, books, list) {
+    const body = $('#lib-body');
     this.branchList = list;
     const where = bookTree([], list).byId;
     this.pathOf = (b) => where.get(b.branch)?.path || []; // (the names of a book's branch, from the top)
@@ -1315,7 +1335,7 @@ export class Library {
         go.disabled = false;
       }
     });
-    this.wizardAt(0, form, 'Add a book');
+    this.wizardAt(STEP.file, form, 'Add a book');
     (parts[kind].matches('.file-drop') ? parts[kind] : title).focus({ preventScroll: true });
   }
 
@@ -1360,7 +1380,7 @@ export class Library {
     const stage = el('p', { class: 'hint' }, openLayouts
       ? 'Preparing page layouts. The editor reads each page as you review it…' : 'Making a sample of the pages…');
     const view = el('div', { class: 'lib-form' }, el('h3', { class: 'lib-progress-title' }, book.title), bar, stage);
-    if (openLayouts) this.wizardAt(1, view, `Page layouts: ${book.title}`); else step(`Sample: ${book.title}`, view);
+    if (openLayouts) this.wizardAt(STEP.layout, view, `Page layouts: ${book.title}`); else step(`Sample: ${book.title}`, view);
     let s;
     try {
       s = start ? await api('POST', `/api/books/${book.id}/${openLayouts ? 'layouts' : 'preview'}`,
@@ -1385,7 +1405,7 @@ export class Library {
           el('div', { class: 'form-buttons' },
             el('button', { class: 'btn', type: 'button', onclick: () => { closeDialog(); if (!returnToReader) this.setScope('mine'); } }, 'Close'),
             el('button', { class: 'btn primary', type: 'button', onclick: () => this.sample(book, options, { openLayouts: true, returnToReader }) }, 'Try again')));
-        this.wizardAt(1, panel, `Page layouts: ${book.title}`);
+        this.wizardAt(STEP.layout, panel, `Page layouts: ${book.title}`);
       } else this.review(book, s, options, { returnToReader });
     }
   }
@@ -1443,10 +1463,11 @@ export class Library {
   /** readerPage: the page open in the reader (its number in the book): the window opens on it, and when it is
    *  closed the reader goes to the page the window was on. */
   async editLayouts(book, options = book.importOptions || {}, n, { returnToReader = false, readerPage = null } = {}) {
-    // The steps of making a book are for a new one (or the one being made in them): a finished book's
-    // page layouts open alone.
-    const steps = book.status !== 'ready' || (this.wiz?.open && this.wiz.ctx?.book?.id === book.id);
-    const put = (node) => { if (steps) this.wizardAt(1, node, `Page layouts: ${book.title}`); else step(`Page layouts: ${book.title}`, node); };
+    // The steps of making a book are for a new one (or the one being made in them), and for an admin: from the
+    // page layouts of any book they go to its other steps (its audio, its voice, its translations and voices).
+    // An owner's finished book: its page layouts open alone.
+    const steps = book.status !== 'ready' || (this.wiz?.open && this.wiz.ctx?.book?.id === book.id) || this.mayPrepare;
+    const put = (node) => { if (steps) this.wizardAt(STEP.layout, node, `Page layouts: ${book.title}`); else step(`Page layouts: ${book.title}`, node); };
     const bar = el('div', { class: 'rec-progress offline-progress busy' }, el('div'));
     const loading = el('div', { class: 'lib-form' }, el('h3', { class: 'lib-progress-title' }, book.title), bar,
       el('p', { class: 'hint' }, 'Preparing the page images and paragraph editor…'));
@@ -1509,7 +1530,7 @@ export class Library {
       finishLabel: () => (wizardFlow ? 'Next: audio & video' : 'Finished: go to the app'),
       onFinished: () => {
         if (!wizardFlow) { closeDialog(); return; }
-        if (book.status === 'ready') this.wizardGoto(3); else toast('Build the book first: press “Apply changes & build the book”.');
+        if (book.status === 'ready') this.wizardGoto(STEP.media); else toast('Build the book first: press “Apply changes & build the book”.');
       },
       // A page opened that had no boxes of its own: its boxes saved. The page is not made again: its boxes were found
       // from the text the book already has (made again, a scanned page would be read with OCR: a minute or two).
@@ -1571,7 +1592,7 @@ export class Library {
         if (pages && book.status === 'ready') {
           await this.makePages(book, pages, reportProgress);
           for (const k of pages) pageMade.set(Number(k), book.updated);
-        } else if (!steps) {
+        } else if (!steps || book.status === 'ready') { // (made again: the page layouts stay open)
           await this.makeAll(book, options, n, { stayInLayouts: true, reportProgress });
           allMade();
         } else {
@@ -1660,8 +1681,8 @@ export class Library {
   /** Put the page of a step in the panel (opened when there is none) and slide to it. */
   wizardAt(index, node, title) {
     if (!this.wiz?.open) {
-      this.wiz = new Wizard(title || 'Add a book');
-      this.wiz.canGo = (i) => this.wiz.filled(i) || (this.wiz.ctx?.book.status === 'ready' && i >= 3);
+      this.wiz = new Wizard(title || 'Add a book', { hidden: this.mayPrepare ? [] : ['prepare'] });
+      this.wiz.canGo = (i) => this.wiz.filled(i) || (this.wiz.ctx?.book.status === 'ready' && i >= STEP.media);
       this.wiz.onGo = (i) => this.wizardGoto(i);
     } else if (title) this.wiz.setTitle(title);
     this.wiz.put(index, node);
@@ -1673,7 +1694,7 @@ export class Library {
   wizardBook(book, options) {
     if (!this.wiz?.open) return;
     this.wiz.ctx = { book, options };
-    this.wiz.markDone(0, ...(book.status === 'ready' ? [2] : []));
+    this.wiz.markDone(STEP.file, ...(book.status === 'ready' ? [STEP.build] : []));
   }
 
   /** Open a step from the steps above (a step that has no page yet is made, when the book is made). */
@@ -1682,20 +1703,27 @@ export class Library {
     if (!w?.open) return;
     if (w.filled(i)) { w.show(i); return; }
     if (w.ctx?.book.status !== 'ready') return;
-    if (i === 3) this.wizardMedia(); else if (i === 4) this.wizardVoice(); else if (i === 5) this.wizardDone();
+    if (i === STEP.media) this.wizardMedia(); else if (i === STEP.voice) this.wizardVoice();
+    else if (i === STEP.prepare) this.wizardPrepare(); else if (i === STEP.done) this.wizardDone();
   }
 
   /** Previous: the step before (the build step is skipped when the book was made before). */
-  wizardBack(i) { this.wiz.show(i - 1 === 2 && !this.wiz.filled(2) ? 1 : i - 1); }
+  wizardBack(i) {
+    const k = this.wiz.near(i, -1);
+    this.wiz.show(k === STEP.build && !this.wiz.filled(STEP.build) ? STEP.layout : k);
+  }
+
+  /** May this user get whole books ready on the server (their translations and voices)? An admin. */
+  get mayPrepare() { return !!this.user?.admin; }
 
   /** Step 3: the making of the book (its progress); {say, done, fail}. */
   wizardBuild() {
     const bar = el('div', { class: 'rec-progress offline-progress busy' }, el('div'));
     const stage = el('p', { class: 'hint', role: 'status' }, 'Starting…');
     const buttons = el('div', { class: 'form-buttons' });
-    this.wizardAt(2, el('div', { class: 'lib-form wizard-page' }, el('h3', { class: 'lib-progress-title' }, 'Building the book'),
+    this.wizardAt(STEP.build, el('div', { class: 'lib-form wizard-page' }, el('h3', { class: 'lib-progress-title' }, 'Building the book'),
       el('p', { class: 'hint' }, 'Every page is read and saved. A long book takes several minutes: keep this window open.'), bar, stage, buttons));
-    const back = el('button', { class: 'btn', type: 'button', dataset: { act: 'back' }, onclick: () => this.wiz.show(1) }, 'Previous');
+    const back = el('button', { class: 'btn', type: 'button', dataset: { act: 'back' }, onclick: () => this.wiz.show(STEP.layout) }, 'Previous');
     return {
       say: (message) => {
         const pct = /\((\d+)%\)/.exec(message);
@@ -1706,9 +1734,9 @@ export class Library {
       done: () => {
         bar.classList.remove('busy', 'offline-progress'); bar.firstChild.style.width = '100%';
         stage.textContent = 'The book is ready.';
-        this.wiz.markDone(2);
+        this.wiz.markDone(STEP.build);
         buttons.replaceChildren(back, el('span', { class: 'push' }),
-          el('button', { class: 'btn primary', type: 'button', dataset: { act: 'next' }, onclick: () => this.wizardGoto(3) }, 'Next: audio & video'));
+          el('button', { class: 'btn primary', type: 'button', dataset: { act: 'next' }, onclick: () => this.wizardGoto(STEP.media) }, 'Next: audio & video'));
       },
       fail: (message) => {
         bar.classList.remove('busy', 'offline-progress');
@@ -1722,18 +1750,18 @@ export class Library {
   /** Step 4: the audio and video of the book (the recordings that go with its pages). */
   wizardMedia() {
     const { book } = this.wiz.ctx;
-    if (!this.wiz.filled(3)) {
-      this.wiz.put(3, wizardPage({ title: 'Audio and video',
+    if (!this.wiz.filled(STEP.media)) {
+      this.wiz.put(STEP.media, wizardPage({ title: 'Audio and video',
         text: 'Optional. Add the recordings that go with the book (a folder or files of MP3, MP4 …). They are matched to its pages and shown as buttons on them. You can skip this and add them later in the book’s Settings.',
-        content: [this.mediaBox(book)], back: () => this.wizardBack(3), next: () => this.wizardGoto(4), nextLabel: 'Next: voice and sharing' }));
+        content: [this.mediaBox(book)], back: () => this.wizardBack(STEP.media), next: () => this.wizardGoto(STEP.voice), nextLabel: 'Next: voice and sharing' }));
     }
-    this.wiz.show(3);
+    this.wiz.show(STEP.media);
   }
 
   /** Step 5: the voice of the book (its audio for every reader) and who may see it. */
   wizardVoice() {
     const { book } = this.wiz.ctx;
-    if (!this.wiz.filled(4)) {
+    if (!this.wiz.filled(STEP.voice)) {
       const here = el('div', { class: 'wizard-here' }); // (the settings of the book, in this page)
       // The book's audio is made here, in this page (the book is opened behind this panel; its progress is shown here): the panel stays open.
       const audioBar = el('div', { class: 'rec-progress', hidden: true }, el('div'));
@@ -1756,32 +1784,183 @@ export class Library {
           watch?.disconnect(); button.disabled = false;
         }
       };
-      this.wiz.put(4, wizardPage({ title: 'Voice and sharing',
+      this.wiz.put(STEP.voice, wizardPage({ title: 'Voice and sharing',
         text: 'Optional. The book is read aloud by the voice of each reader’s device. To give every reader the same natural voice — also on a phone that has none — make the book’s audio: it is kept with the book.',
         content: [el('div', { class: 'wizard-actions' },
           el('button', { class: 'btn primary', type: 'button', onclick: (e) => makeAudio(e.currentTarget) }, 'Make the book’s audio'),
           el('button', { class: 'btn', type: 'button', onclick: () => this.settings(book, { into: (form) => here.replaceChildren(form), done: () => here.replaceChildren() }) },
             'Settings and sharing (public or private, licence)')), audioBar, audioSay, here],
-        back: () => this.wizardBack(4), next: () => this.wizardGoto(5), nextLabel: 'Next: finish' }));
+        back: () => this.wizardBack(STEP.voice), next: () => this.wizardGoto(this.wiz.near(STEP.voice)),
+        nextLabel: this.mayPrepare ? 'Next: translations & voices' : 'Next: finish' }));
     }
-    this.wiz.show(4);
+    this.wiz.show(STEP.voice);
+  }
+
+  /**
+   * An admin's step: the whole book got ready on the server (web/prepare.py) for every reader: every sentence and
+   * every word translated into the languages chosen, and read aloud by up to three voices. It runs on the server
+   * (the window may be closed); this page shows how far it is.
+   */
+  wizardPrepare() {
+    const { book } = this.wiz.ctx;
+    if (!this.wiz.filled(STEP.prepare)) {
+      const box = el('div', { class: 'prep' }, el('p', { class: 'hint' }, 'Loading…'));
+      this.wiz.put(STEP.prepare, wizardPage({ title: 'Translations & voices for every reader',
+        text: 'Get the whole book ready on the server: every sentence and every word translated, and read aloud by up to three voices. '
+          + 'Readers then get them at once, also on a phone or a slow connection. It runs on the server: you can close this window.',
+        content: [box], back: () => this.wizardBack(STEP.prepare), next: () => this.wizardGoto(STEP.done), nextLabel: 'Next: finish' }));
+      this.prepareBox(book, box).catch((err) => box.replaceChildren(el('p', { class: 'form-msg', role: 'alert' }, err.message)));
+    }
+    this.wiz.show(STEP.prepare);
+  }
+
+  /** The choices and the progress of a book got ready on the server (an admin), in box. */
+  async prepareBox(book, box) {
+    const url = `/api/books/${book.id}/prepare`;
+    const [first, langs, enVoices, zhVoices] = await Promise.all([api('GET', url), api('GET', '/api/tr-languages'),
+      api('GET', '/api/voices?lang=en').catch(() => []), api('GET', '/api/voices?lang=zh').catch(() => [])]);
+    let s = first;
+    const own = { 'zh-Hans': 'zh-CN', 'zh-Hant': 'zh-TW' }[book.language] || book.language || 'en';
+    const online = (list, lang) => (Array.isArray(list) ? list : []).filter((v) => /^[a-z]{2,3}-[A-Z]{2}-[A-Za-z]+Neural$/.test(v.id))
+      .sort((a, b) => (lang === 'zh' ? (b.locale === 'zh-CN') - (a.locale === 'zh-CN') : (b.locale === 'en-US') - (a.locale === 'en-US')) || a.locale.localeCompare(b.locale) || a.name.localeCompare(b.name));
+    const chosen = s.choice || { langs: [], voices: { en: ['en-US-AriaNeural'], ...(s.counts.chinese ? { zh: ['zh-CN-XiaoxiaoNeural'] } : {}) },
+      sentences: true, words: true, readTranslations: false };
+    const n = (x) => Number(x || 0).toLocaleString();
+
+    // The languages to translate into: a box each (the book's own language is not one of them).
+    const langBoxes = (Array.isArray(langs) ? langs : []).filter((l) => l.code !== own).map((l) => ({ code: l.code,
+      input: el('input', { type: 'checkbox', value: l.code, checked: chosen.langs.includes(l.code), dataset: { prepLang: l.code } }), l }));
+    const langCount = el('span', { class: 'prep-count' });
+    const find = el('input', { type: 'search', class: 'input prep-find', placeholder: 'Find a language…', 'aria-label': 'Find a language' });
+    const langList = el('div', { class: 'prep-langs' }, ...langBoxes.map(({ input, l }) => el('label', { class: 'check', title: l.native },
+      input, ` ${l.name}`)));
+    find.addEventListener('input', () => {
+      const q = find.value.trim().toLowerCase();
+      langList.querySelectorAll('label').forEach((label, i) => { const l = langBoxes[i].l; label.hidden = !!q && !`${l.name} ${l.native} ${l.code}`.toLowerCase().includes(q); });
+    });
+
+    // Up to three voices of each language the book is in (the voice of each round reads English, its Chinese one Chinese).
+    const hear = (select) => el('button', { class: 'icon-btn small', type: 'button', title: 'Hear this voice', 'aria-label': 'Hear this voice', html: icon('play'),
+      onclick: () => { if (select.value) new Audio(`/api/voice-sample?voice=${encodeURIComponent(select.value)}`).play().catch(() => toast('The voice could not be played.')); } });
+    const voiceRow = (lang, list, name) => {
+      const voices = online(list, lang);
+      const selects = Array.from({ length: s.maxVoices || 3 }, (_, i) => {
+        const select = el('select', { class: 'select', dataset: { prepVoice: `${lang}${i}` }, 'aria-label': `${name} voice ${i + 1}` },
+          i ? el('option', { value: '' }, '— none —') : null,
+          ...voices.map((v) => el('option', { value: v.id }, `${v.name} · ${v.locale}${v.gender ? ` · ${v.gender}` : ''}`)));
+        select.value = chosen.voices?.[lang]?.[i] || (i ? '' : (lang === 'zh' ? 'zh-CN-XiaoxiaoNeural' : 'en-US-AriaNeural'));
+        if (!i && !select.value && voices[0]) select.value = voices[0].id;
+        return select;
+      });
+      return { lang, selects, node: el('div', { class: 'prep-voice-row' }, el('b', {}, name),
+        ...selects.map((select, i) => el('span', { class: 'prep-voice' }, el('small', { class: 'hint' }, `Voice ${i + 1}`), select, hear(select)))) };
+    };
+    const rows = [voiceRow('en', enVoices, 'English'), ...(s.counts.chinese ? [voiceRow('zh', zhVoices, 'Chinese')] : [])];
+    const check = (on, text, key) => { const input = el('input', { type: 'checkbox', checked: on, dataset: { prep: key } }); return { input, node: el('label', { class: 'check' }, input, ` ${text}`) }; };
+    const sentences = check(chosen.sentences !== false, 'Every sentence', 'sentences');
+    const words = check(chosen.words !== false, 'Every word', 'words');
+    const readTr = check(!!chosen.readTranslations, 'Read the translations of the sentences aloud too', 'readTranslations');
+
+    const choice = () => ({ langs: langBoxes.filter((b) => b.input.checked).map((b) => b.code),
+      voices: Object.fromEntries(rows.map((r) => [r.lang, [...new Set(r.selects.map((x) => x.value).filter(Boolean))]])),
+      sentences: sentences.input.checked, words: words.input.checked, readTranslations: readTr.input.checked });
+    // About how much it is (as web/prepare.py estimates it).
+    const guess = el('p', { class: 'hint prep-guess', 'aria-live': 'polite' });
+    const estimate = () => {
+      const c = choice(), k = s.counts, r = s.rates || {};
+      const rounds = Math.max(0, ...rows.map((row) => c.voices[row.lang].length));
+      let sounds = rounds * ((c.sentences ? k.sentences : 0) + (c.words ? k.words : 0));
+      let kb = rounds * ((c.sentences ? k.sentences * r.sentenceKb : 0) + (c.words ? k.words * r.wordKb : 0));
+      if (c.readTranslations && c.sentences) { sounds += c.langs.length * k.translations; kb += c.langs.length * k.translations * r.translationKb; }
+      const hours = (sounds * r.secondsEach) / r.atOnce / 3600 + (c.langs.length * k.translations) / 4000;
+      langCount.textContent = c.langs.length ? `(${c.langs.length} chosen)` : '(none chosen)';
+      const mb = Math.round(kb / 1024), h = Math.round(hours);
+      guess.textContent = `${c.langs.length} language${c.langs.length === 1 ? '' : 's'} to translate into; about ${n(sounds)} sounds `
+        + `(${mb < 1 ? 'less than 1 MB' : `about ${n(mb)} MB`} on the server), `
+        + `${hours < 1 ? 'less than an hour' : `about ${h} hour${h === 1 ? '' : 's'}`}. `
+        + `Free space on the server: ${n(Math.round(s.freeMb / 1024))} GB.`;
+    };
+    box.addEventListener('change', estimate);
+
+    // How far it is: a bar for each part.
+    const say = el('p', { class: 'hint prep-say', role: 'status', 'aria-live': 'polite' });
+    const bars = el('div', { class: 'prep-steps' });
+    const kept = el('p', { class: 'hint' });
+    const start = el('button', { class: 'btn primary', type: 'button', dataset: { act: 'prepare-start' } }, 'Start');
+    const stopBtn = el('button', { class: 'btn', type: 'button', dataset: { act: 'prepare-stop' }, hidden: true }, 'Stop');
+    const remove = el('button', { class: 'btn danger-btn', type: 'button', dataset: { act: 'prepare-remove' },
+      title: 'Remove the voices of this book from the server (its translations stay)' }, 'Remove its voices from the server');
+    const running = () => s.state === 'working' || s.state === 'waiting';
+    const draw = () => {
+      start.hidden = running();
+      stopBtn.hidden = !running();
+      start.textContent = s.state === 'stopped' ? 'Go on' : s.state === 'done' ? 'Start again (only what is missing)' : 'Start';
+      remove.hidden = !s.kept?.files;
+      kept.textContent = s.kept?.files ? `On the server now: ${n(s.kept.files)} sounds of this book (${s.kept.mb} MB).` : '';
+      say.textContent = s.error ? `${s.stage || ''} ${s.error}` : s.stage || 'Choose what to get ready, then press Start.';
+      say.classList.toggle('form-msg', !!s.error);
+      bars.replaceChildren(...(s.steps || []).map((st) => {
+        const pct = st.total ? Math.min(100, Math.round((st.done / st.total) * 100)) : 100;
+        return el('div', { class: 'prep-step', dataset: { step: st.key } },
+          el('div', { class: 'prep-step-head' }, el('span', {}, st.name),
+            el('span', { class: 'hint' }, `${n(st.done)} of ${n(st.total)}${st.failed ? ` · ${n(st.failed)} not made` : ''}`)),
+          el('div', { class: 'rec-progress' }, el('div', { style: `width:${pct}%` })),
+          st.message && st.failed ? el('small', { class: 'hint' }, st.message) : null);
+      }));
+    };
+    let timer = 0;
+    const watch = () => {
+      clearTimeout(timer);
+      if (!running()) return;
+      timer = setTimeout(async () => {
+        if (!box.isConnected) return; // (the window was closed: it goes on, on the server)
+        try { s = await api('GET', url); draw(); } catch { /* (asked again) */ }
+        watch();
+      }, 2000);
+    };
+    start.addEventListener('click', async () => {
+      start.disabled = true;
+      try { s = await api('POST', url, choice()); draw(); watch(); } catch (err) { say.textContent = err.message; say.classList.add('form-msg'); } finally { start.disabled = false; }
+    });
+    stopBtn.addEventListener('click', async () => { try { s = await api('POST', `${url}/stop`); draw(); } catch (err) { toast(err.message); } });
+    remove.addEventListener('click', async () => {
+      if (!confirm(`Remove the ${n(s.kept.files)} sounds of “${book.title}” from the server? Its translations stay.`)) return;
+      try { s = await api('DELETE', url); draw(); toast('The voices of this book were removed from the server.'); } catch (err) { toast(err.message); }
+    });
+
+    const c = s.counts;
+    box.replaceChildren(
+      el('p', { class: 'prep-book' }, `This book: ${n(c.pages)} pages with text, ${n(c.sentences)} sentences, ${n(c.words)} different words.`),
+      el('details', { class: 'prep-part', open: true }, el('summary', {}, 'Translations ', langCount),
+        find, langList),
+      el('details', { class: 'prep-part', open: true }, el('summary', {}, 'Voices that read aloud'),
+        ...rows.map((r) => r.node),
+        el('p', { class: 'hint' }, 'Voice 1 is the one readers hear unless they choose another (Settings → Voice → Website voices). '
+          + 'The voices are used where a device has no voice of its own, as on many phones.')),
+      el('div', { class: 'prep-what' }, el('b', {}, 'For: '), sentences.node, words.node, readTr.node),
+      guess,
+      el('div', { class: 'wizard-actions' }, start, stopBtn, remove),
+      say, bars, kept);
+    estimate();
+    draw();
+    watch();
   }
 
   /** Step 6: the book is ready. Finish opens it; the steps above stay open to change the layouts again. */
   wizardDone() {
-    if (!this.wiz.filled(5)) {
-      this.wiz.put(5, wizardPage({ title: 'Your book is ready',
+    if (!this.wiz.filled(STEP.done)) {
+      this.wiz.put(STEP.done, wizardPage({ title: 'Your book is ready',
         text: 'Press Finish to open the book. Changed your mind? Click “Check the pages” above to change the page layouts again: only the pages you change are made again.',
-        back: () => this.wizardBack(5), next: () => this.wizardFinish(), nextLabel: 'Finish' }));
+        back: () => this.wizardBack(STEP.done), next: () => this.wizardFinish(), nextLabel: 'Finish' }));
     }
-    this.wiz.show(5);
+    this.wiz.show(STEP.done);
   }
 
   /** The last step is done: the panel closes and the book opens. */
   async wizardFinish() {
     const book = this.wiz?.ctx?.book;
     closeDialog();
-    if (!book) return;
+    if (!book || this.app.book?.id === book.id) return; // (opened from the book being read: back to it)
     this.scope = 'mine'; store.set('libScope', 'mine');
     this.app.forgetBook(book.id);
     await this.app.go(book.id, '1');

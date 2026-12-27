@@ -35,7 +35,7 @@ try {
     // The fixture never needs external resources. Block them even if a future module adds one.
     if (url.origin !== origin) return request.abort();
     if (request.url() === fixtureURL) return request.respond({ contentType: 'text/html', body: html });
-    const module = url.pathname.match(/^\/web\/js\/(translation|pagetext|util)\.js$/)?.[1];
+    const module = url.pathname.match(/^\/web\/js\/(translation|pagetext|util|keep|speech|website-voice)\.js$/)?.[1];
     if (module) return request.respond({ contentType: 'text/javascript', body: await readFile(new URL(`../js/${module}.js`, import.meta.url)) });
     if (url.pathname === '/api/tr-languages') return response(request, [
       { code: 'ar', name: 'Arabic', native: 'Arabic', rtl: true },

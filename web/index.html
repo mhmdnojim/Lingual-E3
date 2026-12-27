@@ -150,6 +150,11 @@
   <label class="field"><span>Made for</span><select class="select device-select" id="device-select" aria-describedby="device-hint"></select></label>
   <p class="hint device-hint" id="device-hint"></p>
   <p class="hint">Automatic changes by itself: a phone turned sideways gets the tablet's layout, a computer's window made narrow the phone's. A layout you choose stays on this device (each phone, tablet and computer keeps its own).</p>
+  <div id="keep-part" hidden>
+    <label class="check" title="A book open for 10 seconds is downloaded while you read: its pages, sounds and translations. Then it opens at once, also without internet."><input type="checkbox" id="keep-on" checked> <span>Keep the books I open on this device (faster, and they work without internet)</span></label>
+    <p class="hint" id="keep-info"></p>
+    <button class="btn small" id="keep-remove" type="button" title="Frees the space. The books stay in your library." hidden><svg class="i"><use href="#i-trash"/></svg>Remove them from this device</button>
+  </div>
   </div>
   <div class="pop-body" data-ptab="voice">
   <label class="field"><span>Read</span><select id="speech-language-mode" class="select"><option value="both">English and Chinese</option><option value="en">English only</option><option value="zh">Chinese only</option></select></label>
@@ -310,6 +315,7 @@
     <div class="reading-pill" id="reading-pill" role="status" hidden>
       <span class="pulse" aria-hidden="true"></span><span id="reading-label">Reading</span>
       <button class="btn small" id="reading-toggle" title="Pause or continue (Space)"><svg class="i"><use href="#i-pause"/></svg>Pause</button>
+      <button class="btn small" id="reading-nosound" type="button" title="You hear nothing? Let the website’s voice read instead" hidden>No sound?</button>
       <button class="btn small" id="reading-stop" title="Stop (Esc)"><svg class="i"><use href="#i-stop"/></svg>Stop</button>
       <button class="icon-btn small" id="reading-follow" title="Follow the reading (F)" aria-label="Follow the reading" aria-pressed="true"><svg class="i"><use href="#i-target"/></svg></button>
     </div>

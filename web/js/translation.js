@@ -6,6 +6,7 @@
 // and saved there, so each sentence is translated only once and then works without internet.
 import { $, $$, el, icon, store, toast } from './util.js';
 import { PageText } from './pagetext.js';
+import { kept } from './keep.js';
 
 const LEVELS = ['sentence', 'clause', 'word', 'breakdown']; // what Prepare saves (Translation tab)
 const LEVEL_NAMES = { sentence: 'sentences', clause: 'clauses', word: 'contextual word meanings', breakdown: 'breakdowns (word by word)' };
@@ -47,7 +48,10 @@ export class Translator {
 
   async loadLanguages() {
     // (a list, or nothing: a refusal is not a list of languages)
-    try { const d = await (await fetch('/api/tr-languages')).json(); this.langs = Array.isArray(d) ? d : []; } catch { this.langs = []; }
+    const list = (d) => (Array.isArray(d) ? d : []);
+    this.langs = list(await kept.json('/api/tr-languages')); // (kept on this device: at once)
+    if (this.langs.length) fetch('/api/tr-languages').catch(() => {}); // (kept again for the next time)
+    else try { this.langs = list(await (await fetch('/api/tr-languages')).json()); } catch { this.langs = []; }
     this.fillLanguages();
     this.updateButton();
     this.app.fillTranslationVoice?.(); // (the language's name is known now)
@@ -237,6 +241,7 @@ export class Translator {
     this.app.fillTranslationVoice?.(); // the voice that reads the translation aloud
     this.app.updateVoiceOfflineStatus?.(); // (offline audio with translations is of one language)
     this.showPrepared();
+    if (this.app.keeper) { this.app.keeper.finished = true; this.app.keeper.opened(this.app.book); } // (the book's translations into it, after a moment)
   }
 
   // ---------------------------------------------------------------- Getting translations
@@ -377,16 +382,26 @@ export class Translator {
     return { fetched };
   }
 
+  /** What names a translation kept on this device: from which language, into which, and the very sentences. */
+  trName(paragraphs, lang, from) { return [from, lang, paragraphs]; }
+  /** The translation of these sentences kept on this device, or null. */
+  keptPage(book, path, paragraphs, lang = this.lang, from = this.from) { return kept.answer('tr', this.trName(paragraphs, lang, from)); }
+
   async request(book, path, paragraphs, options = {}) {
+    const lang = options.lang ?? this.lang, from = options.from ?? this.from;
+    const plain = !options.words && !options.cachedOnly && !options.refresh; // (Prepare asks what the server has)
+    const old = plain ? await this.keptPage(book, path, paragraphs, lang, from) : null;
+    if (old) return old;
     const r = await fetch('/api/translate', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lang: options.lang ?? this.lang, from: options.from ?? this.from, book, page: path, paragraphs,
-        words: options.words, cachedOnly: options.cachedOnly ?? this.offlineOnly, refresh: options.refresh || undefined }),
+      body: JSON.stringify({ lang, from, book, page: path, paragraphs,
+        words: options.words, cachedOnly: options.cachedOnly ?? this.offlineOnly, refresh: options.refresh || undefined, keep: options.keep || undefined }),
     }).catch(() => null);
     if (!r) throw new Error('The app’s server is not running. Start the app with Start Lingua Books.bat.');
     if (r.status === 404) throw new Error('The app’s server is an older version. Close the black window and start the app again.');
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw Object.assign(new Error(d.error || 'The translation failed.'), { busy: !!d.busy, wait: d.wait || 60 });
+    if (!d.missing && Array.isArray(d.translations) && !options.words) kept.keep('tr', this.trName(paragraphs, lang, from), { translations: d.translations, fetched: 0, missing: 0, none: d.none || [] });
     return d; // translations plus fetched/missing counts
   }
 
@@ -421,14 +436,17 @@ export class Translator {
   word(text, context = '', contextOffset = null) {
     const key = `${this.from}>${this.lang}|${text.toLocaleLowerCase()}|${context.toLocaleLowerCase()}|${contextOffset}`;
     if (!this.words.has(key)) {
-      const p = fetch('/api/translate-word', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lang: this.lang, from: this.from, word: text, context, contextOffset, cachedOnly: this.offlineOnly }),
-      }).then(async (r) => {
+      const asked = { lang: this.lang, from: this.from, word: text, context, contextOffset };
+      const p = kept.answer('word', asked).then((old) => old || fetch('/api/translate-word', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...asked, cachedOnly: this.offlineOnly }),
+      })).then(async (r) => {
+        if (typeof r === 'string') return r; // (kept on this device)
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.error || 'The word translation could not be fetched.');
         if (d.wordContext !== true) throw new Error('The running app server does not support contextual word translations. Restart Lingua Books.');
         // A miss is temporary: preparation in this or another tab may fill the disk cache.
         if (!d.text && this.words.get(key) === p) this.words.delete(key);
+        if (d.text) kept.keep('word', asked, d.text);
         return d.text;
       });
       p.catch(() => { if (this.words.get(key) === p) this.words.delete(key); });
