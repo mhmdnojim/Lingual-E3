@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sets up Lingua Books as a public website on a new Ubuntu server (22.04 or 24.04). Once, as root:
+# Sets up Lingua Books as a public website on a new Ubuntu server (22.04, 24.04 or 26.04). Once, as root:
 #
 #     bash setup-server.sh books.example.com git@github.com:YOUR-NAME/YOUR-REPO.git
 #
@@ -21,15 +21,35 @@ apt() { apt-get -o DPkg::Lock::Timeout=1800 "$@"; }
 if pgrep -f '/usr/bin/unattended-upgrade' >/dev/null; then
   echo "Ubuntu is installing its own updates first: waiting until it has finished (a few minutes)…"
 fi
+. /etc/os-release 2>/dev/null || true
+case "${VERSION_ID:-}" in
+  22.04|24.04|26.04) echo "Ubuntu ${VERSION_ID}" ;;
+  *) echo "This is ${PRETTY_NAME:-an unknown system}: the setup is made for Ubuntu 22.04, 24.04 or 26.04 (it goes on; something may be missing)." ;;
+esac
 apt update -q
-apt install -y -q python3 python3-venv unar git curl gpg tesseract-ocr tesseract-ocr-eng \
-  tesseract-ocr-rus tesseract-ocr-bul tesseract-ocr-fas tesseract-ocr-urd tesseract-ocr-ind tesseract-ocr-tur tesseract-ocr-fra \
-  tesseract-ocr-chi-sim tesseract-ocr-chi-tra tesseract-ocr-spa tesseract-ocr-deu tesseract-ocr-jpn tesseract-ocr-kor tesseract-ocr-ara \
-  debian-keyring debian-archive-keyring apt-transport-https
+# What the website cannot work without
+apt install -y -q python3 python3-venv unar git curl gpg openssl tesseract-ocr tesseract-ocr-eng
+# The languages Tesseract reads pages in (one by one if they cannot all be installed together:
+# a newer Ubuntu may lack one; the others are still installed)
+OCR_LANGS="tesseract-ocr-rus tesseract-ocr-bul tesseract-ocr-fas tesseract-ocr-urd tesseract-ocr-ind tesseract-ocr-tur tesseract-ocr-fra
+  tesseract-ocr-chi-sim tesseract-ocr-chi-tra tesseract-ocr-spa tesseract-ocr-deu tesseract-ocr-jpn tesseract-ocr-kor tesseract-ocr-ara"
+# shellcheck disable=SC2086
+apt install -y -q $OCR_LANGS || for p in $OCR_LANGS; do
+  apt install -y -q "$p" || echo "The OCR language $p could not be installed: scans in it cannot be read yet."
+done
+# Caddy (HTTPS): from Caddy's own packages (the newest); if they cannot be used (e.g. a newer Ubuntu's
+# stricter key checks), from Ubuntu's own packages.
 if ! command -v caddy >/dev/null; then
-  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
-  apt update -q && apt install -y -q caddy
+  apt install -y -q debian-keyring debian-archive-keyring apt-transport-https || true  # (helpers Caddy's guide asks for; not needed on every Ubuntu)
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg || true
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list || true
+  { apt update -q && apt install -y -q caddy; } || true
+fi
+if ! command -v caddy >/dev/null; then
+  echo "Caddy's own packages could not be used: Caddy from Ubuntu's packages instead."
+  rm -f /etc/apt/sources.list.d/caddy-stable.list
+  apt update -q
+  apt install -y -q caddy
 fi
 # LibreOffice (without its windows) makes the Word files of books into PDFs (web/office.py), with the
 # fonts of Chinese and those of Word's own documents (Calibri, Cambria: the same sizes).
@@ -135,6 +155,11 @@ EOF
 fi
 systemctl reload caddy || systemctl restart caddy
 if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow 80,443/tcp; fi
+
+echo "== Speech recognition (Whisper) and the accurate OCR models (once: a few minutes)"
+# (the same steps as an update: deploy/update.sh, without taking the code again)
+LB_UPDATE_NEW=1 bash "$APP/deploy/update.sh" \
+  || echo "Some extras could not be installed now: run  bash $APP/deploy/update.sh  later (the website works without them)."
 
 echo
 echo "Done. Open https://$DOMAIN and create your admin account using the configured e-mail address."

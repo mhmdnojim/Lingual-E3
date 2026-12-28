@@ -12,7 +12,7 @@ your computer ── git push ──▶ GitHub ── update.sh ──▶ server
 ## What you need
 
 - A **VPS** (virtual server), not "shared hosting": the app needs its Python program running all
-  the time. Ubuntu 22.04 or 24.04, 2 GB memory, 40 GB disk or more (books with pictures take
+  the time. Ubuntu 22.04, 24.04 or 26.04, 2 GB memory, 40 GB disk or more (books with pictures take
   room). For example Hetzner, DigitalOcean, Contabo, Vultr (about 5–10 US$ a month).
 - A **domain** (or a subdomain such as `books.your-domain.com`). In the domain's DNS settings,
   add an **A record** that points to the server's IP address.
@@ -41,7 +41,7 @@ The domain `dolinguabooks.com` and the VPS (**KVM 4**) are both at Hostinger. Bu
 plan (Single, Premium, Unlimited, Cloud): those are shared hosting and cannot run the app.
 
 1. The VPS's operating system: hPanel → **VPS** → Manage → **OS & Panel** → **Plain OS** →
-   **Ubuntu 24.04** (not a template with an app or a control panel).
+   **Ubuntu 26.04 LTS** or **24.04 LTS** (not a template with an app or a control panel).
 2. Its address: hPanel → **VPS** → Manage → Overview → **IPv4** (e.g. `82.25.x.x`).
 3. The domain to it: hPanel → **Domains** → dolinguabooks.com → **DNS / Nameservers** → the
    **A** record with Name **@**: Points to **the VPS's IPv4** (instead of Hostinger's default
@@ -77,6 +77,10 @@ e-mail and enter the owner setup code printed at the end of setup. This proves y
 server before the account gets the *Admin* role. Keep the setup code private.
 
 Open `https://books.dolingual.com`, **Sign up** with that e-mail, and add the first books.
+
+The setup also installs Whisper (speech recognition on the server) and the accurate OCR models
+(a few minutes more). If it says some extras could not be installed, run
+`bash /opt/lingua-books/deploy/update.sh` later: the website works without them.
 
 ## Updates
 
