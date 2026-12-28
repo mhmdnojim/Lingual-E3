@@ -57,6 +57,28 @@ class WindowsSpeechError(RuntimeError):
     """An actionable local speech failure, safe to return to the voice picker."""
 
 
+BUSY = ('Microsoft’s voices are busy: too many sounds were asked for in a short time (HTTP 429). '
+        'Try again in a few minutes.')
+
+
+class TooMany(RuntimeError):
+    """Microsoft's voices said "too many" (HTTP 429): asked again later, it answers (prepare.py waits)."""
+
+    def __init__(self):
+        super().__init__(BUSY)
+
+
+def too_many(error):
+    """Did Microsoft's voices say "too many" (HTTP 429) — this error, or the one it came from?"""
+    current = error
+    while current is not None:
+        if isinstance(current, TooMany) or getattr(current, 'status', None) == 429 \
+                or ('429' in str(current) and 'Invalid response status' in str(current)):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def missing_packages(request=None):
     """Name of a missing Python package, or None."""
     voices = []
@@ -81,6 +103,8 @@ def missing_packages(request=None):
 
 def friendly_error(error):
     """Return an actionable, URL-redacted message for a denied Microsoft TTS request."""
+    if too_many(error):
+        return BUSY
     current = error
     while current is not None:
         if isinstance(current, WindowsSpeechError):
@@ -436,14 +460,15 @@ def say(parts, voices=None):
     return info, audio
 
 
-async def _say_parts(todo):
+async def _say_parts(todo, bulk=False):
+    """bulk: for a whole book (prepare.py): "too many" is not asked again at once (_speak_again)."""
     gate = asyncio.Semaphore(PARALLEL)
 
     async def one(text, voice):
         if not re.search(r'\w', text):
             return b'', []
         async with gate:
-            return await _speak_again(text, voice, 0)
+            return await _speak_again(text, voice, 0, bulk)
 
     audio, words, at = b'', [], 0.0
     for i, ((text, _voice), (mp3, bounds)) in enumerate(zip(todo, await asyncio.gather(*(one(*t) for t in todo)))):
@@ -705,9 +730,12 @@ def _note(service, ok, said=''):
         pass
 
 
-async def _speak_again(text, voice, rate):
+async def _speak_again(text, voice, rate, bulk=False):
     """_speak, tried up to 3 times (an online voice sometimes fails for a moment); a refusal is not
-    tried again — a refused Natural voice is spoken by Azure Speech instead, when its key is saved."""
+    tried again — a refused Natural voice is spoken by Azure Speech instead, when its key is saved.
+    "Too many" (HTTP 429): a reader's sound is tried again a little later; one of a whole book being
+    made (bulk, prepare.py) is not: TooMany, and prepare.py waits minutes before asking again (never
+    Azure Speech, whose sounds are paid)."""
     for attempt in range(3):
         try:
             out = await _speak(text, voice, rate)
@@ -715,6 +743,11 @@ async def _speak_again(text, voice, rate):
                 _note('voices', True)
             return out
         except Exception as e:
+            if too_many(e):
+                if bulk or attempt == 2:
+                    raise TooMany() from e
+                await asyncio.sleep(2 + 2 * attempt)
+                continue
             denied = friendly_error(e)
             if denied and not WINDOWS_VOICE_RE.fullmatch(voice):
                 _note('voices', False, denied)

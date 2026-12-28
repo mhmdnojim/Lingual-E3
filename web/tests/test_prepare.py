@@ -7,6 +7,7 @@ stopped, it says so; removed, its sounds go.
 
 The translator and Microsoft's voices are stand-ins. Run: python -m unittest web/tests/test_prepare.py
 """
+import asyncio
 import http.client
 import json
 import os
@@ -227,6 +228,97 @@ class Job(Base):
             prepare.start(self.book, {'langs': [], 'voices': {}})
         with self.assertRaises(ValueError):
             prepare.start(self.book, {'langs': ['fr'], 'sentences': False, 'words': False})
+
+    def busy_voices(self, refuse):
+        """Microsoft says "too many" (HTTP 429) to the calls refuse(n) is true for (n: the call's number)."""
+        self.events, self.peak = [], {'after': 0}
+        live = [0]
+        speak = self.speak
+
+        async def busy(text, voice, rate):
+            self.events.append(('call', text))
+            if refuse(sum(1 for e in self.events if e[0] == 'call')):
+                raise Handshake()
+            live[0] += 1
+            waited = any(e[0] == 'stage' and 'said “too many”' in e[1] for e in self.events)
+            if waited:
+                self.peak['after'] = max(self.peak['after'], live[0])
+            try:
+                await asyncio.sleep(0.01)
+                return await speak(text, voice, rate)
+            finally:
+                live[0] -= 1
+        save = prepare._save
+
+        def saved(bid, state, **kw):
+            self.events.append(('stage', state.get('stage', '')))
+            return save(bid, state, **kw)
+        for p in (mock.patch.object(tts, '_speak', busy), mock.patch.object(prepare, '_save', saved),
+                  mock.patch.object(prepare, 'BUSY_WAITS', (0.2, 0.3)), mock.patch.object(prepare, 'SLOW_GAP', 0.001)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_too_many_waits_then_asks_again_slowly(self):
+        self.busy_voices(lambda n: n <= 3)  # (the first 3 sounds asked for)
+        prepare.start(self.book, {'langs': [], 'voices': {'en': ['en-US-AriaNeural']}, 'sentences': False, 'words': True})
+        s = self.finish(seconds=30)
+        self.assertEqual(s['stage'], 'Ready: everything is on the server.')
+        self.assertEqual([(st['done'], st['failed']) for st in s['steps']], [(st['total'], 0) for st in s['steps']])
+        calls = [i for i, e in enumerate(self.events) if e[0] == 'call']
+        waits = [i for i, e in enumerate(self.events) if e[0] == 'stage' and 'said “too many”' in e[1]]
+        self.assertTrue(waits, 'the wait is shown')
+        self.assertRegex(self.events[waits[0]][1], r'Trying again in 1 minute, then one sound at a time')
+        refused = [self.events[i][1] for i in calls[:3]]
+        for text in refused:  # (each asked for again only after the wait: not at once, as a reader's sound is)
+            again = [i for i in calls[3:] if self.events[i][1] == text]
+            self.assertTrue(again and again[0] > waits[0], text)
+        self.assertEqual(self.peak['after'], 1, 'one sound at a time after it')
+        self.assertTrue(any('one at a time: Microsoft asked to slow down' in e[1] for e in self.events if e[0] == 'stage'))
+
+    def test_too_many_for_hours_stops(self):
+        self.busy_voices(lambda n: True)
+        with mock.patch.object(prepare, 'BUSY_GIVE_UP', 2):
+            prepare.start(self.book, {'langs': [], 'voices': {'en': ['en-US-AriaNeural']}, 'sentences': False, 'words': True})
+            s = self.finish('error', seconds=30)
+        self.assertIn('kept saying “too many”', s['error'])
+        self.assertEqual(s['steps'][0]['failed'], 0)  # (not made yet: asked for again by Start)
+        calls = sum(1 for e in self.events if e[0] == 'call')
+        self.assertEqual(calls, prepare.SAY_AT_ONCE * 8 + 8 + 8)  # (3 at once, then one at a time after each wait)
+        self.assertNotIn('secret', json.dumps(s))
+
+
+class Handshake(Exception):
+    """What edge-tts raises when Microsoft says "too many" (aiohttp's WSServerHandshakeError)."""
+    status = 429
+
+    def __str__(self):
+        return "429, message='Invalid response status', url='wss://speech.example/v1?Key=secret&Sec-MS-GEC=abc'"
+
+
+class Busy(unittest.TestCase):
+    def test_a_reader_is_tried_again_soon_a_whole_book_waits(self):
+        calls = []
+
+        async def speak(text, voice, rate):
+            calls.append(text)
+            raise Handshake()
+
+        async def nap(_seconds):
+            pass
+        with mock.patch.object(tts, '_speak', speak), mock.patch.object(tts, '_note', lambda *a: None), \
+                mock.patch.object(tts.asyncio, 'sleep', nap), \
+                mock.patch.object(tts.auth, 'config', lambda: {'azureSpeechKey': 'k'}), \
+                mock.patch.object(tts, '_azure_speak', side_effect=AssertionError('paid voices not used for "too many"')):
+            with self.assertRaises(tts.TooMany) as reader:
+                asyncio.run(tts._speak_again('Hello', 'en-US-AriaNeural', 0))
+            self.assertEqual(len(calls), 3)  # (a reader's sound: tried again twice, a little later)
+            with self.assertRaises(tts.TooMany):
+                asyncio.run(tts._speak_again('Hello', 'en-US-AriaNeural', 0, bulk=True))
+            self.assertEqual(len(calls), 4)  # (a whole book's: not at once; prepare.py waits)
+        self.assertEqual(tts.friendly_error(reader.exception), tts.BUSY)
+        self.assertEqual(tts.friendly_error(Handshake()), tts.BUSY)
+        self.assertNotIn('secret', str(reader.exception))
+        self.assertEqual(prepare._said(RuntimeError("500, message='Bad', url='wss://x.example/?Key=secret'")), "500, message='Bad'")
 
 
 USERS = {'admin': {'id': 1, 'admin': 1, 'name': 'Admin'}, 'owner': {'id': 2, 'admin': 0, 'name': 'Owner'}}

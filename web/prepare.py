@@ -11,11 +11,15 @@ the Translation tab's Prepare sends it (js/translation.js wordEntries). tests/te
 
 One book at a time is made, in the background (a thread); stopped, it goes on where it was when it is
 started again (what was made is kept: it is not made twice). The server restarted: it goes on by itself.
+Microsoft's voices said "too many" (HTTP 429): those sounds are not counted as failed; the job waits
+(10, 20, 40, then 60 minutes, the time left shown), goes on one sound at a time, and asks for them
+again. Refused for about 4 hours with no sound made: it stops with an error (Go on, later).
 
     start(b, choice)   status(b)   stop(bid)   forget(b)   resume()
 """
 import asyncio
 import json
+import math
 import os
 import re
 import shutil
@@ -30,6 +34,9 @@ import tts
 MAX_VOICES = 3                 # voices of each language
 WORD_BATCH = 400               # word translations asked for in one go (the translator gets 80 at a time)
 SAY_AT_ONCE = 3                # sounds made at the same time (the readers' own requests come first)
+BUSY_WAITS = (600, 1200, 2400, 3600)  # seconds waited when Microsoft says "too many", one after the other
+BUSY_GIVE_UP = 6               # waits in a row with no sound made in between (about 4 hours): it stops
+SLOW_GAP = 1.0                 # seconds between sounds once Microsoft said "too many"
 SOUND_KB = {'sentence': 22, 'word': 6, 'translation': 22}  # about, for the estimate
 SECONDS_EACH = 1.3             # about, for one sound (Microsoft takes a second or two)
 
@@ -683,37 +690,73 @@ def _make_sounds(bid, items, step, state, progress, label):
             todo.append(item)
     progress()
     errors_in_row = 0
+    at_once, gap = SAY_AT_ONCE, 0.0  # (one at a time, with a pause, once Microsoft said "too many")
+    waits, made_since_wait = 0, 0
 
     async def one(gate, todo_, key):
         async with gate:
-            info, audio = await tts._say_parts(todo_)
+            info, audio = await tts._say_parts(todo_, bulk=True)
             await asyncio.to_thread(tts.say_put, key, info, audio)
+            if gap:
+                await asyncio.sleep(gap)
 
     async def batch(items_):
-        gate = asyncio.Semaphore(SAY_AT_ONCE)
+        gate = asyncio.Semaphore(at_once)
         return await asyncio.gather(*(one(gate, t, k) for t, k in items_), return_exceptions=True)
 
-    for i in range(0, len(todo), SAY_AT_ONCE * 8):
-        chunk = todo[i:i + SAY_AT_ONCE * 8]
-        state['stage'] = f'{label}: {step["done"]:,} of {step["total"]:,}'
+    while todo:
+        chunk, todo = todo[:at_once * 8], todo[at_once * 8:]
+        slowly = ' (one at a time: Microsoft asked to slow down)' if gap else ''
+        state['stage'] = f'{label}: {step["done"]:,} of {step["total"]:,}{slowly}'
         progress()
         results = asyncio.run(batch(chunk))
-        for r in results:
-            if isinstance(r, Exception):
+        busy = []
+        for item, r in zip(chunk, results):
+            if isinstance(r, Exception) and tts.too_many(r):
+                busy.append(item)  # (not failed: asked for again after the wait)
+            elif isinstance(r, Exception):
                 step['failed'] += 1
-                step['message'] = str(r) or type(r).__name__
+                step['message'] = _said(r)
                 errors_in_row += 1
             else:
                 step['done'] += 1
                 errors_in_row = 0
-        refused = next((r for r in results if isinstance(r, RuntimeError)), None)
-        if refused and all(isinstance(r, Exception) for r in results):
-            raise RuntimeError(f'Microsoft’s voices refused: {refused}')
-        if errors_in_row >= 40:
+                made_since_wait += 1
+        refused = next((r for r in results if isinstance(r, RuntimeError) and not tts.too_many(r)), None)
+        if refused and not busy and all(isinstance(r, Exception) for r in results):
+            raise RuntimeError(f'Microsoft’s voices refused: {_said(refused)}')
+        if busy:
+            todo = busy + todo
+            waits = 1 if made_since_wait else waits + 1  # (waits in a row with no sound made in between)
+            made_since_wait = 0
+            if waits > BUSY_GIVE_UP:
+                raise RuntimeError('Microsoft’s voices kept saying “too many” (HTTP 429) for about 4 hours. '
+                                   'Press Start later: what was made is kept, and it goes on from there.')
+            at_once, gap = 1, SLOW_GAP
+            _wait_busy(BUSY_WAITS[min(waits, len(BUSY_WAITS)) - 1], label, step, state, progress)
+        elif errors_in_row >= 40:
             state['stage'] = f'{label}: the voices do not answer now. Trying again in a minute…'
             _wait(60, progress)
             errors_in_row = 0
         progress()
+
+
+def _wait_busy(seconds, label, step, state, progress):
+    """Microsoft said "too many": wait (Stop still works), the minutes left shown."""
+    end = time.time() + seconds
+    while (rest := end - time.time()) > 0:
+        minutes = max(1, math.ceil(rest / 60))
+        state['stage'] = (f'{label}: {step["done"]:,} of {step["total"]:,}. Microsoft’s voices said “too many” '
+                          f'(too many sounds in a short time). Trying again in {minutes} minute{"" if minutes == 1 else "s"}, '
+                          'then one sound at a time…')
+        progress(True)
+        _wait(min(rest, 30), progress)
+
+
+def _said(error):
+    """An error in words for the page: without the web address it came from (and the keys in it)."""
+    text = tts.friendly_error(error) or str(error) or type(error).__name__
+    return re.sub(r"\s*,?\s*url='[^']*'|(?:wss|https?)://\S+", '', text).strip()[:300]
 
 
 def _voices(b, p, voices, choice, step, state, progress):

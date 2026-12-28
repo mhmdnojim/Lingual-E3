@@ -252,6 +252,7 @@ https://dolinguabooks.com/web/ opens, and www and the server's own name lead the
 | You need to see the app's errors | `journalctl -u lingua-books -n 50 --no-pager` |
 | HTTPS error, or "not secure" | Check that the domain points to this server (part 7, step 5). Then `systemctl restart caddy` and `journalctl -u caddy -n 50 --no-pager` |
 | Building a book stopped with an error | Press **Try again** in step 3. If the window is closed: open the book from **My books** (it opens at step 2) and press **Apply changes & build the book**. The pages read already are kept, so it goes faster. |
+| Translations & voices says Microsoft's voices said "too many" (429) | Nothing to do: it waits (10, 20, 40, then 60 minutes), then goes on one sound at a time by itself. Only after about 4 hours of refusals does it stop; then press **Start** later. To open that step again: open the book, press **Open page layouts** in the top bar, then click **Translations & voices**. |
 | The page is empty or old after a change | Press **Ctrl+F5**. The app keeps a copy in the browser so it works offline. |
 | "Too many tries" when logging in | Wait 15 minutes, or `systemctl restart lingua-books` |
 | `command not found` after typing an e-mail | Ctrl+C stopped the command at its question. Run the command again and press Enter. |
