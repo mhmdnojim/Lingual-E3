@@ -351,36 +351,41 @@
         <button class="icon-btn" id="edit-tools-toggle" title="Show or hide the editing buttons below, for more room for the text" aria-label="Show or hide the editing buttons" aria-pressed="true"><svg class="i"><use href="#i-sliders"/></svg></button>
         <button class="icon-btn" id="edit-reset" title="Restore the original text of this page" aria-label="Restore the original text"><svg class="i"><use href="#i-restore"/></svg></button>
         <span class="edit-status" id="edit-status" role="status"></span>
-        <div class="edit-tools" id="edit-tools" role="toolbar" aria-label="Correct the selected sentence">
-          <button class="icon-btn small" data-op="edit" title="Change the text of the selected sentence (Enter, or double-click it)" aria-label="Change the text"><svg class="i"><use href="#i-pencil"/></svg></button>
-          <button class="icon-btn small" data-op="split" title="Split into sentences: click the word that starts each new one (after 。？！ they are marked to begin with), then Split (Enter)" aria-label="Split into sentences"><svg class="i"><use href="#i-scissors"/></svg></button>
-          <button class="icon-btn small" data-op="mergePrev" title="Merge with the sentence before" aria-label="Merge with the sentence before"><svg class="i"><use href="#i-merge-up"/></svg></button>
-          <button class="icon-btn small" data-op="mergeNext" title="Merge with the sentence after" aria-label="Merge with the sentence after"><svg class="i"><use href="#i-merge-down"/></svg></button>
-          <button class="icon-btn small" data-op="up" title="Move up (before the sentence above)" aria-label="Move up"><svg class="i"><use href="#i-arrow-up"/></svg></button>
-          <button class="icon-btn small" data-op="down" title="Move down (after the sentence below)" aria-label="Move down"><svg class="i"><use href="#i-arrow-down"/></svg></button>
-          <button class="icon-btn small" data-op="move-click" title="Choose this as the reference, then click sentences in order to place them after it" aria-label="Start ordered sentence moves"><svg class="i"><use href="#i-grip"/></svg></button>
-          <button class="icon-btn small" data-op="paragraph" title="New paragraph from this sentence" aria-label="New paragraph"><svg class="i"><use href="#i-pilcrow"/></svg></button>
-          <button class="icon-btn small" data-op="mark" title="Mark on page: drag a box around the sentence on the page image" aria-label="Mark on page"><svg class="i"><use href="#i-target"/></svg></button>
-          <button class="icon-btn small" data-op="ocr" aria-pressed="false" title="Re-read areas of the page: draw one box or several, one after the other, then read them and add the missed text" aria-label="Re-read an area"><svg class="i"><use href="#i-transcribe"/></svg></button>
-          <button class="icon-btn small" data-op="add" title="Add a new sentence after this one" aria-label="Add a sentence after"><svg class="i"><use href="#i-plus"/></svg></button>
-          <button class="icon-btn small danger" data-op="delete" title="Delete the sentence (Delete key; Undo brings it back)" aria-label="Delete"><svg class="i"><use href="#i-trash"/></svg></button>
-          <span class="edit-sel" id="edit-sel"></span>
-        </div>
-        <div class="edit-bulk" id="edit-bulk" role="toolbar" aria-label="The page and the chosen sentences">
-          <button class="tbtn" data-op="read-page" title="Read the whole page again with OCR: review what is found, then it replaces the page's text"><svg class="i"><use href="#i-transcribe"/></svg>Read the whole page again</button>
-          <button class="tbtn" data-op="ocr" aria-pressed="false" title="Draw boxes around text on the page, one or several, one after the other. Then OCR reads them; review what was found in each and add the recovered text"><svg class="i"><use href="#i-transcribe"/></svg>Re-read text by area</button>
-          <button class="tbtn" data-op="order-areas" aria-pressed="false" title="Put the sentences in order: draw boxes around the parts of the page (paragraphs, dialogues, columns) in the order they should be read"><svg class="i"><use href="#i-arrow-down"/></svg>Order by areas</button>
-          <button class="tbtn" data-op="buttons" aria-pressed="false" hidden title="The play buttons of audio and video on the page: drag one to move it, take one away (its ×), or add one for a recording where you click"><svg class="i"><use href="#i-headphones"/></svg>Play buttons</button>
-          <button class="tbtn" data-op="picture" aria-pressed="false" hidden title="Replace a picture on the page: draw a box around it, then give a new one (yours, or made by AI). The page and the book's PDF change; it can be taken back"><svg class="i"><use href="#i-image"/></svg>Replace a picture</button>
-      <button class="tbtn" data-op="check-area" aria-pressed="false" title="Select existing sentence entries inside a box. This does not read or recognize text"><svg class="i"><use href="#i-select-area"/></svg>Select sentences by area</button>
-          <button class="tbtn" data-op="check-all" title="Choose every sentence of the page">Choose all</button>
-          <span class="bulk-chosen bulk-count" id="bulk-count" hidden></span>
-          <button class="tbtn danger bulk-chosen" data-op="delete-checked" title="Delete the chosen sentences (Delete key; Undo brings them back)" hidden><svg class="i"><use href="#i-trash"/></svg>Delete</button>
-          <button class="tbtn" data-op="split-lines" title="Split the selected sentence (or the chosen ones) into one sentence for each line on the page: one click"><svg class="i"><use href="#i-scissors"/></svg>Split into lines</button>
-          <button class="tbtn" data-op="merge-checked" aria-pressed="false" title="Use the selected sentence as the start, then click following sentences in order"><svg class="i"><use href="#i-merge-down"/></svg>Merge in order</button>
-          <button class="tbtn bulk-chosen" data-op="merge-selected" title="Merge the chosen sentences in page order" hidden><svg class="i"><use href="#i-merge-down"/></svg>Merge selected</button>
-          <button class="tbtn bulk-chosen" data-op="move-checked" title="Move the chosen sentences after the selected sentence (click it first)" hidden><svg class="i"><use href="#i-arrow-down"/></svg>Move after selected</button>
-          <button class="tbtn bulk-chosen" data-op="check-none" title="Choose none" hidden>Clear</button>
+        <div id="edit-groups">
+          <div id="edit-tabs" role="tablist" aria-label="Correction tools"></div>
+          <div id="edit-panel" role="tabpanel">
+            <div class="edit-tools" id="edit-tools" role="toolbar" aria-label="Correct the selected sentence">
+              <button class="tbtn" data-op="edit" title="Change the text of the selected sentence (Enter, or double-click it)" aria-label="Change the text"><svg class="i"><use href="#i-pencil"/></svg>Edit text</button>
+              <button class="tbtn" data-op="split" title="Split into sentences: click the word that starts each new one (after 。？！ they are marked to begin with), then Split (Enter)" aria-label="Split into sentences"><svg class="i"><use href="#i-scissors"/></svg>Split at words</button>
+              <button class="tbtn" data-op="mergePrev" title="Merge with the sentence before" aria-label="Merge with the sentence before"><svg class="i"><use href="#i-merge-up"/></svg>Merge with previous</button>
+              <button class="tbtn" data-op="mergeNext" title="Merge with the sentence after" aria-label="Merge with the sentence after"><svg class="i"><use href="#i-merge-down"/></svg>Merge with next</button>
+              <button class="tbtn" data-op="up" title="Move up (before the sentence above)" aria-label="Move up"><svg class="i"><use href="#i-arrow-up"/></svg>Move up</button>
+              <button class="tbtn" data-op="down" title="Move down (after the sentence below)" aria-label="Move down"><svg class="i"><use href="#i-arrow-down"/></svg>Move down</button>
+              <button class="tbtn" data-op="move-click" title="Choose this as the reference, then click sentences in order to place them after it" aria-label="Start ordered sentence moves"><svg class="i"><use href="#i-grip"/></svg>Order by reference</button>
+              <button class="tbtn" data-op="paragraph" title="New paragraph from this sentence" aria-label="New paragraph"><svg class="i"><use href="#i-pilcrow"/></svg>New paragraph</button>
+              <button class="tbtn" data-op="mark" title="Mark on page: drag a box around the sentence on the page image" aria-label="Mark on page"><svg class="i"><use href="#i-target"/></svg>Redraw box</button>
+              <button class="tbtn" data-op="add" title="Add a new sentence after this one" aria-label="Add a sentence after"><svg class="i"><use href="#i-plus"/></svg>Add after</button>
+              <button class="tbtn danger" data-op="delete" title="Delete the sentence (Delete key; Undo brings it back)" aria-label="Delete"><svg class="i"><use href="#i-trash"/></svg>Delete</button>
+              <span class="edit-sel" id="edit-sel"></span>
+            </div>
+            <div class="edit-bulk" id="edit-bulk" role="toolbar" aria-label="The page and the chosen sentences">
+              <button class="tbtn" data-op="read-page" title="Read the whole page again with OCR: review what is found, then it replaces the page's text"><svg class="i"><use href="#i-transcribe"/></svg>Read the whole page again</button>
+              <button class="tbtn" data-op="ocr" aria-pressed="false" title="Draw boxes around text on the page, one or several, one after the other. Then OCR reads them; review what was found in each and add the recovered text"><svg class="i"><use href="#i-transcribe"/></svg>Re-read text by area</button>
+              <button class="tbtn" data-op="order-areas" aria-pressed="false" title="Put the sentences in order: draw boxes around the parts of the page (paragraphs, dialogues, columns) in the order they should be read"><svg class="i"><use href="#i-arrow-down"/></svg>Order by areas</button>
+              <button class="tbtn" data-op="buttons" aria-pressed="false" hidden title="The play buttons of audio and video on the page: drag one to move it, take one away (its ×), or add one for a recording where you click"><svg class="i"><use href="#i-headphones"/></svg>Play buttons</button>
+              <button class="tbtn" data-op="picture" aria-pressed="false" hidden title="Replace a picture on the page: draw a box around it, then give a new one (yours, or made by AI). The page and the book's PDF change; it can be taken back"><svg class="i"><use href="#i-image"/></svg>Replace a picture</button>
+              <button class="tbtn" data-op="check-area" aria-pressed="false" title="Select existing sentence entries inside a box. This does not read or recognize text"><svg class="i"><use href="#i-select-area"/></svg>Select sentences by area</button>
+              <button class="tbtn" data-op="check-all" title="Choose every sentence of the page">Choose all</button>
+              <span class="bulk-chosen bulk-count" id="bulk-count" hidden></span>
+              <button class="tbtn danger bulk-chosen" data-op="delete-checked" title="Delete the chosen sentences (Delete key; Undo brings them back)" hidden><svg class="i"><use href="#i-trash"/></svg>Delete chosen</button>
+              <button class="tbtn" data-op="split-lines" title="Split the selected sentence (or the chosen ones) into one sentence for each line on the page: one click"><svg class="i"><use href="#i-scissors"/></svg>Split into lines</button>
+              <button class="tbtn" data-op="merge-checked" aria-pressed="false" title="Use the selected sentence as the start, then click following sentences in order"><svg class="i"><use href="#i-merge-down"/></svg>Merge in order</button>
+              <button class="tbtn bulk-chosen" data-op="merge-selected" title="Merge the chosen sentences in page order" hidden><svg class="i"><use href="#i-merge-down"/></svg>Merge selected</button>
+              <button class="tbtn bulk-chosen" data-op="move-checked" title="Move the chosen sentences after the selected sentence (click it first)" hidden><svg class="i"><use href="#i-arrow-down"/></svg>Move after selected</button>
+              <button class="tbtn bulk-chosen" data-op="check-none" title="Choose none" hidden>Clear</button>
+            </div>
+            <div id="edit-guide"></div>
+          </div>
         </div>
         <div class="pb-bar" id="pb-bar" hidden aria-label="Play buttons"></div>
       </div>

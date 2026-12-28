@@ -72,8 +72,15 @@ async function editorChecks(page) {
 
   // The selected sentence is shown as it is; the tools are in a bar at the top of the panel.
   const plain = await page.$eval('#text-view .esent.sel', (r) => !r.querySelector('textarea, button'));
-  const bar = await page.$eval('#edit-tools', (t) => { const r = t.getBoundingClientRect(); return r.height > 0 && t.querySelectorAll('button[data-op]').length; });
-  check('correction mode: the tools are in a bar at the top, the selected sentence stays plain text', plain && bar === 11, `${bar} buttons`);
+  const visibleTools = () => page.$$eval('#edit-panel [data-op]', bs => bs.filter(b => b.offsetParent).map(b => b.dataset.op));
+  const bar = await visibleTools();
+  check('correction mode opens on Text with the selected sentence still plain', plain && bar.includes('edit') && !bar.includes('split') && !!await page.$('#edit-tab-text[aria-selected="true"]'), bar.join(' '));
+  await page.click('#edit-tab-read');
+  check('Read only shows whole page and area OCR', (await visibleTools()).join() === 'read-page,ocr');
+  await page.keyboard.press('ArrowRight');
+  check('keyboard switches to Order without losing the sentence', (await visibleTools()).includes('move-click') && !!await page.$('.esent.sel'));
+  await page.click('#edit-tab-text');
+  await page.evaluate(() => document.activeElement.blur());
 
   // Change the text: Enter (or a double click) turns the selected sentence into a box.
   await page.keyboard.press('Enter');
@@ -91,6 +98,7 @@ async function editorChecks(page) {
   const settled = () => page.waitForFunction(() => !window.aef.follower.list.animating, { timeout: 3000 }).catch(() => {});
   const tool = async (op) => { await page.click(`#edit-tools [data-op="${op}"]`); await sleep(150); await settled(); };
   let n = await rows();
+  await page.click('#edit-tab-merge');
   await tool('split');
   await page.click('.esent.sel .chip[data-k="3"]'); // (the word starting the new sentence; then Split)
   await page.click('.esent.sel [data-op="split-apply"]');
@@ -123,6 +131,7 @@ async function editorChecks(page) {
   const order = () => page.$$eval('#text-view .esent', (rs) => rs.map((r) => r.querySelector('textarea')?.value ?? r.querySelector('.etext').firstChild.textContent));
   const before = await order();
   const at = before.indexOf('This sentence was corrected by hand.');
+  await page.click('#edit-tab-order');
   await tool('down');
   const after = await order();
   check('move down swaps it with the next sentence', after[at + 1] === before[at] && after[at] === before[at + 1], `position ${at + 1} → ${at + 2}`);
@@ -148,6 +157,7 @@ async function editorChecks(page) {
   await page.click('#edit-undo');
   await sleep(200);
   check('undo puts it back', JSON.stringify(await order()) === JSON.stringify(before));
+  await page.click('#edit-tab-text');
   await tool('add');
   await page.keyboard.type('A brand new sentence.');
   await page.keyboard.press('Enter');
@@ -1633,6 +1643,7 @@ const { browser, page, problems } = await openBrowser();
 try {
   // ONLY=phone, ONLY=library or ONLY=website runs just those checks (quicker while working on one part).
   const only = process.env.ONLY;
+  if (only === 'editor') await editorChecks(page);
   if (!only) await desktopChecks(browser, page, problems);
 
   // Following the reading (the sentence being read stays in view)

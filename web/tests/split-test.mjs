@@ -19,6 +19,7 @@ try {
   await gotoPage(page, '#/1705/10');
   await page.click('.panel [role=tab][data-tab="text"]');
   await page.click('#edit-text');
+  await page.click('#edit-tab-merge');
   await sleep(300);
   // A sentence of 8 words or more, all on the page: its first words made "One two. Three four! Five six seven".
   const k = await page.evaluate(() => {

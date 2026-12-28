@@ -780,6 +780,15 @@ function autosize(ta) {
 
 // ---------------------------------------------------------------- The editor panel
 
+const correctionTabs = {
+  read: ['Read', ['read-page', 'ocr'], 'Review the recognized text before replacing the page or an area.'],
+  order: ['Order', ['up', 'down', 'move-click', 'order-areas', 'move-checked'], 'Select a reference sentence, choose Order by reference, then click sentences in order.'],
+  merge: ['Merge & split', ['mergePrev', 'mergeNext', 'split', 'split-lines', 'merge-checked', 'merge-selected'], 'Tick sentences to merge in page order, or use Merge in order to choose the sequence.'],
+  audio: ['Audio', ['buttons'], 'Add, move or remove playback buttons on this page.'],
+  pictures: ['Pictures', ['picture'], 'Draw around a picture, then choose its replacement.'],
+  text: ['Text', ['edit', 'paragraph', 'mark', 'add', 'delete', 'delete-checked'], 'Double-click a sentence to edit it. Drag its frame handles to adjust the text area.'],
+};
+
 export class TextEditor {
   constructor(app) {
     this.app = app;
@@ -813,6 +822,22 @@ export class TextEditor {
   key(view) { return `${view.book.slug}/${view.page.path}`; }
 
   bind() {
+    const tabs = $('#edit-tabs');
+    for (const [key, [label]] of Object.entries(correctionTabs)) {
+      tabs.append(el('button', { type: 'button', id: 'edit-tab-' + key, role: 'tab', class: 'layout-tool-tab',
+        'aria-controls': 'edit-panel', dataset: { group: key }, onclick: () => this.switchTools(key) }, label));
+    }
+    tabs.addEventListener('keydown', (e) => {
+      const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+      if (!keys.includes(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const visible = [...tabs.children].filter(t => !t.hidden);
+      const i = visible.indexOf(e.target), n = visible.length;
+      const next = visible[e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (i + (e.key === 'ArrowLeft' ? -1 : 1) + n) % n];
+      next.click();
+      $('#edit-tabs [aria-selected="true"]').focus();
+    });
     $('#edit-text').addEventListener('click', () => this.start());
     $('#edit-done').addEventListener('click', () => this.stop());
     $('#edit-undo').addEventListener('click', () => this.undo());
@@ -847,6 +872,46 @@ export class TextEditor {
     });
     addEventListener('beforeunload', () => { this.commitText(); this.flush(true); });
     this.bindDrag();
+  }
+
+  switchTools(key) {
+    if (key === this.toolGroup) return;
+    if (this.adding || this.splitting || this.mergeSequence || this.readingAreas || this.ordering) {
+      toast('Finish the current task or press Esc before switching tools.');
+      return;
+    }
+    this.commitText();
+    this.pendingTool = null;
+    if (this.playButtons || this.moveByClick || this.marking || this.boxing || this.editingText) {
+      this.editingText = false;
+      this.playButtons?.stop();
+      this.playButtons = this.moveByClick = null;
+      this.cancelMarking();
+      this.render();
+    }
+    this.toolGroup = key;
+    this.showTools();
+    if (this.sel) this.showSelection(false, false);
+  }
+
+  showTools() {
+    const media = !$('#edit-bulk [data-op="picture"]').hidden;
+    if (!media && ['audio', 'pictures'].includes(this.toolGroup)) this.toolGroup = 'text';
+    const key = this.toolGroup || 'text';
+    for (const tab of $('#edit-tabs').children) {
+      const active = tab.dataset.group === key;
+      tab.hidden = !media && ['audio', 'pictures'].includes(tab.dataset.group);
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    const [, ops, hint] = correctionTabs[key];
+    $('#edit-panel').setAttribute('aria-labelledby', 'edit-tab-' + key);
+    $('#edit-guide').textContent = hint;
+    for (const btn of $$('#edit-panel [data-op]')) {
+      const op = btn.dataset.op;
+      const shared = ['check-area', 'check-all'].includes(op) && ['merge', 'order', 'text'].includes(key);
+      btn.classList.toggle('other-group', !(shared || ops.includes(op) || op === 'check-none'));
+    }
   }
 
   // ---------- Mode ----------
@@ -885,6 +950,8 @@ export class TextEditor {
     this.editingText = false;
     const selectFirst = ['edit', 'split', 'mergePrev', 'mergeNext', 'merge-checked', 'move-click', 'add'].includes(initialTool);
     this.pendingTool = selectFirst ? initialTool : null;
+    this.toolGroup = initialTool === 'merge-area' ? 'merge' :
+      Object.keys(correctionTabs).find(key => correctionTabs[key][1].includes(initialTool)) || 'text';
     this.sel = selectFirst ? null : focus ? this.selAt(focus.view, focus.w) : null;
     this.render();
     this.showSelection(false, false);
@@ -2327,9 +2394,7 @@ export class TextEditor {
       ? `Merge order: ${this.mergeSequence.list.map((p) => this.flatIndex({ view: this.mergeSequence.view, ...p }) + 1).join(' → ')}. Click sentences to add them in order, then click Finish merge. Esc cancels.` : this.moveByClick
       ? 'Click sentences in the order you want them placed after the reference. Each moves after the previous one; Esc ends the sequence.' : this.boxing ? this.boxing.hint : this.marking
       ? 'Drag a box on the page around the selected sentence. Esc cancels.'
-      : 'Click a sentence (here or on the page), then use the buttons above. Double-click a sentence (or press Enter) to change its text; drag it by its number to move it, '
-        + 'or the handles of its frame on the page: the top one moves it, the others change its size (what is in the box is read again; words outside it are removed). Tick the boxes (or Ctrl+click on the page) to choose several sentences. '
-        + 'Missing or wrong text: re-read an area, or the whole page. Sentences in the wrong order: “Order by areas”. Changes are saved automatically.')];
+      : 'Select a sentence on the page or in the list. Changes save automatically.')];
     this.reviewWidth(!!(this.pageRead || this.ocrPreview));
     if (this.pageRead || this.ocrPreview) {
       out.push(this.pageRead ? this.renderPageRead() : this.renderOcrPreview());
@@ -2464,6 +2529,7 @@ export class TextEditor {
     picture.setAttribute('aria-pressed', String(this.boxing?.op === 'picture'));
     const buttons = $('#edit-bulk [data-op="buttons"]'); // (play buttons: of the library's books, by their owner)
     buttons.hidden = picture.hidden;
+    this.showTools();
     buttons.setAttribute('aria-pressed', String(!!this.playButtons));
     $('#edit-bulk [data-op="order-areas"]').setAttribute('aria-pressed', String(!!this.ordering));
     $$('[data-op="ocr"]').forEach((b) => b.setAttribute('aria-pressed', String(!!this.readingAreas)));
@@ -2673,6 +2739,7 @@ export class TextEditor {
     const para = $('#edit-tools [data-op="paragraph"]'), join = s && s.si === 0;
     para.title = join ? 'Join this paragraph to the one above' : 'New paragraph from this sentence';
     para.setAttribute('aria-label', join ? 'Join paragraph' : 'New paragraph');
+    para.lastChild.textContent = para.getAttribute('aria-label');
     $('#edit-sel').textContent = s ? `${this.app.views.length > 1 ? `p.${s.view.page.n} · ` : ''}sentence ${this.flatIndex(s) + 1}` : 'click a sentence';
   }
 

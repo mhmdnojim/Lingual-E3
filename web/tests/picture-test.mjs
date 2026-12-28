@@ -94,7 +94,7 @@ async function boxOn(box) {
   await page.mouse.move(r.x + r.w / 2, r.y + r.h / 2, { steps: 4 });
   await page.mouse.move(r.x + r.w - 2, r.y + r.h - 2, { steps: 4 });
   await page.mouse.up();
-  await page.waitForFunction(() => document.querySelector('#md-title')?.textContent === 'Replace a picture', { timeout: 5000 });
+  await page.waitForSelector('#media-dialog[open] .pic-dialog', { visible: true, timeout: 5000 });
 }
 const reopened = () => page.waitForFunction(() => !document.querySelector('#media-dialog').open && window.aef.views[0]?.el.querySelector('.page-img')?.complete, { timeout: 30000 });
 try {
@@ -115,6 +115,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.page-img')?.complete, { timeout: 15000 });
   await page.click('.panel [role=tab][data-tab="text"]');
   await page.click('#edit-text');
+  await page.click('#edit-tab-pictures');
   await page.waitForFunction(() => !document.querySelector('#edit-bulk [data-op="picture"]').hidden, { timeout: 5000 });
   await boxOn(box);
   await (await page.$('.pic-dialog input[type=file]')).uploadFile(blue);

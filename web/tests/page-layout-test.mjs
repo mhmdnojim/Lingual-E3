@@ -7,7 +7,8 @@ function fixturePdf() {
   const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
   const kids = [];
   for (let i = 1; i <= 3; i++) {
-    const lines = [[50, 740, 24, 'Our reading page'], [50, 660, 15, 'First paragraph stays.'],
+    const lines = i === 3 ? ['Title', 'Introduction', 'Lesson', 'Numbers', 'Rules', 'Vocabulary', 'Notes']
+      .map((text, j) => [50, 740 - j * 60, 15, text]) : [[50, 740, 24, 'Our reading page'], [50, 660, 15, 'First paragraph stays.'],
       [50, 300, 15, 'Delete this paragraph.'], [380, 660, 15, 'Right column stays.']];
     const content = lines.map(([x, y, size, text]) => `BT /F1 ${size} Tf ${x} ${y} Td (${text}) Tj ET`).join('\n');
     objs.push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
@@ -122,6 +123,10 @@ try {
 
   // ---- From the reader: the window opens on the page open there; closed, the reader goes to the window's page.
   await page.click('#md-close');
+  // One heading groups the last five lines as a single sentence until explicitly split.
+  const areas = [[0, .1], [.1, .18], [.18, .6]].map(([y, end]) => ({ kind: 'heading', x: .04, w: .5, y, h: end - y }));
+  await api('PUT', `/api/books/${book.id}/designs`, { designs: saved.designs, pageAreasChanged: { 3: areas } });
+  await page.evaluate(id => window.aef.library.makePages({ id }, [3]), book.id);
   await page.evaluate((id) => window.aef.go(id, '2'), book.id);
   await page.waitForFunction(() => location.hash.endsWith('/2') && !document.body.classList.contains('lib-open'));
   await sleep(800);
@@ -135,6 +140,51 @@ try {
   await page.waitForFunction(() => document.querySelector('.design-side h4')?.textContent === 'Page 3');
   await page.click('#md-close');
   await page.waitForFunction(() => location.hash.endsWith('/3'), { timeout: 10000 });
+
+  // Simulate a stale open reader with several saved sentences grouped as one.
+  const savedPage = await api('GET', `/api/text/${book.id}/p3`);
+  assert.ok(savedPage.sent.length > 1);
+  await page.waitForFunction(() => window.aef.views.some(v => Number(v.page.n) === 3 && v.doc));
+  await page.evaluate(() => {
+    const view = window.aef.views.find(v => Number(v.page.n) === 3);
+    view.applyDoc({ ...view.doc, sent: [[0, view.doc.words.length]], blocks: [[0, 1]] });
+  });
+  const openThird = async () => {
+    await page.$eval('#btn-layout', b => b.click());
+    await page.waitForFunction(() => document.querySelector('.design-side h4')?.textContent === 'Page 3' &&
+      /saved text/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''));
+  };
+  const matchesReader = doc => page.waitForFunction(expected => {
+    const view = window.aef.views.find(v => Number(v.page.n) === 3);
+    return JSON.stringify(view?.text?.sent) === JSON.stringify(expected.sent) &&
+      JSON.stringify(view?.doc?.words) === JSON.stringify(expected.words);
+  }, { timeout: 10000 }, doc);
+  await openThird();
+  await page.click('#md-close');
+  await matchesReader(savedPage);
+
+  // Applying box order must update the same page even without a direct sentence edit.
+  await openThird();
+  await tap('#layout-tab-order');
+  await page.$eval('.design-area:nth-child(2) [aria-label="Read it earlier"]', b => b.click());
+  await tap('.layout-tool-apply .btn.primary');
+  await page.waitForFunction(() => /Page 3 made again/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''), { timeout: 60000 });
+  const rebuilt = await api('GET', `/api/text/${book.id}/p3`);
+  assert.notEqual(rebuilt.words[0][4], savedPage.words[0][4]);
+  await page.click('#md-close');
+  await matchesReader(rebuilt);
+  assert.equal(rebuilt.sent.length, 3);
+  await openThird();
+  await tap('.design-area:nth-child(3) .n');
+  await tap('#layout-tab-merge');
+  await page.$$eval('.design-editor button', bs => bs.find(b => /Split box into lines/.test(b.textContent)).click());
+  await tap('.layout-tool-apply .btn.primary');
+  await page.waitForFunction(() => /Page 3 made again/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''), { timeout: 60000 });
+  const split = await api('GET', `/api/text/${book.id}/p3`);
+  assert.deepEqual(split.sent.slice(2).map(([a,b]) => split.words.slice(a,b).map(w => w[4]).join(' ')),
+    ['Lesson', 'Numbers', 'Rules', 'Vocabulary', 'Notes']);
+  await page.$$eval('.layout-tool-apply button', bs => bs.find(b => /Finished/.test(b.textContent)).click());
+  await matchesReader(split);
 
   assert.deepEqual(errors, []);
   console.log('PASS: merge with next, merge with previous, undo, apply/rebuild, and stay in layout editor');

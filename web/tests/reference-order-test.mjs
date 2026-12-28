@@ -19,6 +19,7 @@ try {
   await gotoPage(page, '#/1705/10');
   await page.click('.panel [role=tab][data-tab="text"]');
   await page.click('#edit-text');
+  await page.click('#edit-tab-order');
   await sleep(300);
   const before = await sentences();
   const bl = await blocks();

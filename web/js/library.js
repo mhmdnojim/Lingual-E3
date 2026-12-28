@@ -1495,7 +1495,10 @@ export class Library {
       $('#md-body').closest('dialog').addEventListener('close', () => {
         const k = sourcePages.indexOf(Number(store.get(`layout-page-${book.id}`, NaN))) + 1;
         const open = this.app.book?.id === book.id ? this.app.book.pages?.[this.app.idx]?.n : null;
-        if (k > 0 && open != null && String(open) !== String(k) && this.app.book.pages.some((p) => String(p.n) === String(k))) this.app.go(book.id, String(k));
+        if (k > 0 && open != null && String(open) !== String(k) && this.app.book.pages.some((p) => String(p.n) === String(k))) {
+          if (sentencesChanged) this.app.forgetBook(book.id); // even when both pages share a spread
+          this.app.go(book.id, String(k));
+        }
         else if (sentencesChanged && this.app.book?.id === book.id) this.app.reloadBook(); // (the page open in the reader: its sentences as they are now)
       }, { once: true });
     }
@@ -1552,7 +1555,17 @@ export class Library {
       picture: (k, small = false) => book.status === 'ready' ? `/lib/${book.id}/${small ? 'thumbs' : 'pages'}/${k}.webp?v=${version(k)}` : `/lib/${book.id}/designs/${k}.webp?v=${info.token}`,
       fallbackPicture: (k) => book.status === 'ready' ? `/lib/${book.id}/designs/${k}.webp?v=${info.token}` : `/lib/${book.id}/pages/${k}.webp`,
       onCancel: () => { closeDialog(); if (!returnToReader) this.setScope('mine'); },
-      onPage: (n, fresh = false) => api('POST', `/api/books/${book.id}/layout/${n}`, fresh ? { fresh: true } : undefined),
+      onPage: async (n, fresh = false) => {
+        const data = await api('POST', `/api/books/${book.id}/layout/${n}`, fresh ? { fresh: true } : undefined);
+        // A previously rebuilt page can already have newer sentence boundaries than the open reader.
+        // Compare saved ranges only. OCR previews are drafts until Apply succeeds.
+        if (returnToReader && !sentencesChanged && data.how === 'saved' && Array.isArray(data.sentences)) {
+          const doc = this.app.views.find((v) => v.book.id === book.id && Number(v.page.n) === data.k)?.doc;
+          if (doc?.sent) sentencesChanged = doc.sent.length !== data.sentences.length ||
+            data.sentences.some(({ a, b }, i) => a !== doc.sent[i][0] || b !== doc.sent[i][1]);
+        }
+        return data;
+      },
       built: () => book.status === 'ready',
       // The page's own sentences (the reader's text), changed in the layout window: read and saved as the reader does.
       onSentences: {
@@ -1612,6 +1625,7 @@ export class Library {
           };
           await run();
         }
+        sentencesChanged = true; // rebuilding boxes also replaces the reader's sentence document
         return true;
       },
     });

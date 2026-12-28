@@ -184,6 +184,7 @@ try {
   const w = await wordCenter(page, 120);
   await page.mouse.click(w.x, w.y);
   await sleep(800);
+  await page.click('#edit-tab-merge');
   await page.hover('#edit-tools [data-op="mergePrev"]'); // shows the button's tooltip area
   await shot('editor');
   await page.keyboard.press('Enter'); // the selected sentence's text box
@@ -210,6 +211,7 @@ try {
   await sleep(300);
   await shot('editor-split');
   await page.click('.esent.sel [data-op="split-cancel"]');
+  await page.click('#edit-tab-text');
   await page.click('#edit-tools [data-op="mark"]');
   await sleep(200);
   const pg = await page.$eval('.page', (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });

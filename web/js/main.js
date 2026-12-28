@@ -1416,7 +1416,7 @@ class App {
   // ---------- Side panel ----------
 
   bindPanel() {
-    $$('.panel [role=tab]').forEach((t) => t.addEventListener('click', () => {
+    $$('.panel [role=tab][data-tab]').forEach((t) => t.addEventListener('click', () => {
       // Phones: the panel is a sheet at the bottom. A tab opens it; the open tab closes it again.
       if (isPhone()) {
         const closed = document.body.classList.contains('panel-closed');
@@ -1513,7 +1513,7 @@ class App {
   }
 
   showTab(name) {
-    $$('.panel [role=tab]').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === name)));
+    $$('.panel [role=tab][data-tab]').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === name)));
     $$('.panel .tab-body').forEach((b) => { b.hidden = b.dataset.tab !== name; });
     this.recordings?.setCoverageVisible(name === 'audio');
     if (name === 'listen' && this.audio && !this.audio.open) this.audio.renderHead(null); // (the list of this book's recordings)

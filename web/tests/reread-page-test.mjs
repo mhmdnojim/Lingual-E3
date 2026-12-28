@@ -23,6 +23,7 @@ try {
   await gotoPage(page, '#/1706/10');
   await page.click('.panel [role=tab][data-tab="text"]');
   await page.click('#edit-text');
+  await page.click('#edit-tab-read');
   await sleep(300);
   // Corrections: a sentence's text changed, one deleted, one split, one moved down, one typed at the end.
   const made = await sentences();

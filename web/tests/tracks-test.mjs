@@ -70,6 +70,7 @@ try {
   const middle = (i) => page.$$eval('.page .hs-audio', (b, k) => { const r = b[k].getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }, i);
   await page.click('.panel [role=tab][data-tab="text"]');
   await page.click('#edit-text');
+  await page.click('#edit-tab-audio');
   await page.waitForFunction(() => !document.querySelector('#edit-bulk [data-op="buttons"]').hidden, { timeout: 5000 });
   await page.click('#edit-bulk [data-op="buttons"]');
   await page.waitForFunction(() => document.querySelectorAll('.page .hs-audio .hs-x').length === 2, { timeout: 5000 });
