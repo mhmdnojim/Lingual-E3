@@ -23,12 +23,14 @@ class OcrCacheTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix='lingua-ocr-cache-test-')
         self.read = []  # (the pictures OCR was asked to read, by their color)
 
-        def fake_ocr(images, build, options, progress):
+        def fake_ocr(images, build, options, progress, keep=None):
             out = []
-            for image in images:
+            for k, image in enumerate(images):
                 self.read.append(image.getpixel((0, 0)))
                 out.append({'w': image.width, 'h': image.height, 'lines': [{'words': [
                     {'t': word, 'x': 10 + i * 60, 'y': 40, 'w': 50, 'h': 20} for i, word in enumerate(('Read', 'by', 'OCR.'))]}]})
+                if keep:  # (as the real one: each page kept as soon as it is read)
+                    keep(k, out[-1])
             return out
 
         self.patches = [mock.patch.object(library, 'BOOKS', self.tmp.name), mock.patch.object(library, '_ocr', side_effect=fake_ocr)]

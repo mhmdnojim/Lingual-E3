@@ -46,6 +46,8 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('dialog', (d) => d.accept());
   // (stand-ins: the browser's dictation, and speech that takes a moment per sentence)
+  // (the note of step 2 hidden: this test measures the page's place to the pixel; the note is tested in wizard-test)
+  await page.evaluateOnNewDocument(() => { localStorage.setItem('aef3.layoutGuideHidden', 'true'); });
   await page.evaluateOnNewDocument(() => {
     const Fake = class { constructor() { window.__rec = this; } start() { this.started = true; } stop() { this.started = false; this.onend?.(); } };
     window.webkitSpeechRecognition = Fake; window.SpeechRecognition = Fake; // (a browser has one of the two names, or both)

@@ -764,7 +764,7 @@ def _replace_pdf(bid):
     try:
         if not b or b['status'] != 'ready':
             raise LibraryError('The book is not ready.')
-        _set_job(bid, state='working', stage='Starting…')
+        _set_job(bid, state='working', stage='Starting…', unread=[])
         chosen, _ = _selection(b, _options(b))
         meta = _pages(b)
         build = folder(bid, 'build-pdf')
@@ -1339,11 +1339,12 @@ def _make(bid):
     b = get(bid)
     if not b:
         return
-    _set_job(bid, state='working', stage='Starting…')
+    _set_job(bid, state='working', stage='Starting…', unread=[])
     build = folder(bid, 'build')
     shutil.rmtree(build, ignore_errors=True)
     for sub in ('pages', 'thumbs', 'text'):
         os.makedirs(os.path.join(build, sub))
+    unread = []
     if b['kind'] == 'text':
         pages = _text_pages(b, folder(bid, 'source'))
     else:
@@ -1351,7 +1352,10 @@ def _make(bid):
         chosen, total = _selection(b, options)
         progress = lambda stage, done, total: _set_job(bid, stage=stage, done=done, total=total)  # noqa: E731
         plan = designs.plan(_designs_for(b, options, total))  # (the pages of a design: area by area)
-        pages = [(img, doc) for img, doc, _ in _read(b, options, chosen, build, progress, plan)]
+        read = _read(b, options, chosen, build, progress, plan)
+        pages = [(img, doc) for img, doc, _ in read]
+        unread = [k for k, (_, _, info) in enumerate(read, 1) if info.get('unread')]  # (their number in the book)
+        _set_job(bid, unread=unread)  # (told before the book is ready: the page asks then)
     if not pages:
         raise LibraryError('No pages were found.')
     meta = []
@@ -1387,7 +1391,7 @@ def _make(bid):
            (json.dumps(meta), size, int(time.time()), bid))
     _set_job(bid, stage='Putting boxes around the paragraphs of the pages…')
     _boxes_when_made(bid)  # (every page opens in the page layouts with its boxes)
-    _set_job(bid, state='done', stage='Ready', done=len(meta), total=len(meta))
+    _set_job(bid, state='done', stage='Ready', done=len(meta), total=len(meta), unread=unread)
 
 
 def _make_pages(bid, wanted):
@@ -1395,7 +1399,7 @@ def _make_pages(bid, wanted):
     b = get(bid)
     if not b or b['status'] != 'ready':
         raise LibraryError('The book is not ready.')
-    _set_job(bid, state='working', stage='Starting…')
+    _set_job(bid, state='working', stage='Starting…', unread=[])
     options = _options(b)
     chosen, total = _selection(b, options)
     meta = json.loads(b['pages'] or '[]')
@@ -1409,6 +1413,7 @@ def _make_pages(bid, wanted):
         progress = lambda stage, done, total: _set_job(bid, stage=stage, done=done, total=total)  # noqa: E731
         plan = designs.plan(_designs_for(b, options, total))
         read = _read(b, options, indices, build, progress, plan)
+        unread = [chosen.index(i) + 1 for i, (_, _, info) in zip(indices, read) if info.get('unread')]
         for j, (i, (img, doc, _)) in enumerate(zip(indices, read), 1):
             k = chosen.index(i) + 1  # (its number in the book)
             _set_job(bid, stage=f'Saving page {i + 1} ({j} of {len(indices)})', done=j, total=len(indices))
@@ -1444,7 +1449,7 @@ def _make_pages(bid, wanted):
     size = sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(folder(bid)) for f in fs)
     db.run("UPDATE books SET pages = ?, bytes = ?, updated = ? WHERE id = ?", (json.dumps(meta), size, int(time.time()), bid))
     _boxes_when_made(bid, wanted)  # (pages without boxes of the owner: around their new paragraphs)
-    _set_job(bid, state='done', stage='Ready', done=len(indices), total=len(indices))
+    _set_job(bid, state='done', stage='Ready', done=len(indices), total=len(indices), unread=unread)
 
 
 def _pick(chosen, k, avoid=()):
@@ -1721,9 +1726,9 @@ def _read(b, options, indices, build, progress, plan=None, reuse=True):
             else:
                 found[k] = (found[k][0], raw, found[k][2])
         if todo:
-            raws = _ocr([found[k][0] for k in todo], build, options, progress)
+            raws = _ocr([found[k][0] for k in todo], build, options, progress,
+                        keep=lambda j, raw: _ocr_keep(b['id'], indices[todo[j]], keys[todo[j]], raw))
             for k, raw in zip(todo, raws):
-                _ocr_keep(b['id'], indices[k], keys[k], raw)
                 found[k] = (found[k][0], raw, found[k][2])
     out = []
     for i, (img, raw, how) in zip(indices, found):
@@ -1731,7 +1736,7 @@ def _read(b, options, indices, build, progress, plan=None, reuse=True):
         areas = (plan or {}).get(i + 1)
         stops = how not in ('pdf', 'hidden')  # (read with OCR: its stops)
         doc, info = _doc_in_areas(raw, options, img, stops, areas) if areas is not None else _doc(raw, options, img, stops=stops)
-        out.append((img, doc, {'how': how, **info, 'raw': raw, 'areas': areas}))
+        out.append((img, doc, {'how': how, **info, 'raw': raw, 'areas': areas, 'unread': bool(raw.get('unread'))}))
     return out
 
 
@@ -1887,9 +1892,23 @@ def read_png(png, language, read='all', progress=None, second=''):
     return raw
 
 
-def _ocr(imgs, build, options, progress):
-    """The words of these pictures (raw), read with OCR in the language of the pages."""
-    progress(f"Reading the words of {len(imgs)} page{'s' if len(imgs) > 1 else ''} (OCR)…", 0, len(imgs))
+def _reading(done, total, started):
+    """What the progress says while the pages are read: how many, and about how long is left."""
+    if total == 1:
+        return 'Reading the words of the page (OCR)…'
+    said = f'Reading the words of the pages (OCR): {done} of {total} read'
+    if done >= 2 and done < total:
+        left = (time.time() - started) / done * (total - done) / 60
+        said += ', less than a minute left' if left < 1 else f', about {round(left)} minute{"s" if round(left) != 1 else ""} left'
+    return said + '…'
+
+
+def _ocr(imgs, build, options, progress, keep=None):
+    """The words of these pictures (raw), read with OCR in the language of the pages. keep(k, raw):
+    picture k is read (its words in the places of the picture): kept at once, so a page read is not
+    read again if the rest stops. A page OCR could not read in time: raw['unread']."""
+    started = time.time()
+    progress(_reading(0, len(imgs), started), 0, len(imgs))
     tmp = os.path.join(build, 'ocr')
     os.makedirs(tmp, exist_ok=True)
     pngs, scales = [], []
@@ -1898,17 +1917,30 @@ def _ocr(imgs, build, options, progress):
         pngs.append(os.path.join(tmp, f'{i:04d}.png'))
         pic.save(pngs[-1])
         scales.append(scale)
-    many = f"Reading the words of {len(imgs)} page{'s' if len(imgs) > 1 else ''} (OCR)…"
-    raws = ocr.read_pages(pngs, options['language'], options.get('english', False), second=options.get('second'),
-                          page_done=lambda k: progress(many, k, len(imgs)))
-    shutil.rmtree(tmp, ignore_errors=True)
-    for raw, scale, img in zip(raws, scales, imgs):
-        if scale != 1:  # back to the places on the page picture
+    placed = set()
+
+    def place(k, raw):  # back to the places on the page picture (once)
+        if k in placed:
+            return raw
+        placed.add(k)
+        if scales[k] != 1:
             for ln in raw['lines']:
                 for w in ln['words']:
-                    w.update({k: round(w[k] / scale) for k in ('x', 'y', 'w', 'h')})
-        raw['w'], raw['h'] = img.width, img.height
-    return raws
+                    w.update({key: round(w[key] / scales[k]) for key in ('x', 'y', 'w', 'h')})
+        raw['w'], raw['h'] = imgs[k].width, imgs[k].height
+        return raw
+
+    def read(k, raw):
+        place(k, raw)
+        if keep and not raw.get('unread'):
+            keep(k, raw)
+
+    try:
+        raws = ocr.read_pages(pngs, options['language'], options.get('english', False), second=options.get('second'),
+                              page_done=lambda k: progress(_reading(k, len(imgs), started), k, len(imgs)), page_read=read)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return [place(k, raw) for k, raw in enumerate(raws)]
 
 
 def enlarged(img):

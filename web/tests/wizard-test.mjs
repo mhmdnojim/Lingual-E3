@@ -79,6 +79,20 @@ try {
   assert.ok((await saved()).includes('2'), `page 2 too, when opened (${await saved()})`);
   console.log('PASS: one panel with the steps above; a page opened is read and saved by itself');
 
+  // ---- Step 2 says what it is for and what to do; a click outside the panel does not close it.
+  const guide = await page.$eval('.wizard-slide[data-step="layout"] .layout-guide', (g) => g.textContent);
+  assert.match(guide, /Check the pages \(optional\)/);
+  assert.match(guide, /Apply changes & build the book: step 3 reads every page and goes on by itself/);
+  await page.mouse.click(4, 4); // (the page behind the panel)
+  await sleep(300);
+  assert.ok(await page.$('.wizard .wizard-slide[data-step="layout"] .design-editor'), 'a click outside does not close the panel');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/wizard-0-layout.png` });
+  const stageHigh = () => page.$eval('.wizard-slide[data-step="layout"] .design-stage', (st) => st.getBoundingClientRect().height);
+  await page.evaluate(() => [...document.querySelectorAll('.layout-guide button')].find((b) => b.textContent === 'Hide').click());
+  assert.equal(await page.$('.layout-guide'), null, 'Hide takes the note away');
+  assert.ok(await stageHigh() > 200, `the page has its room again (${await stageHigh()} px high)`);
+  console.log('PASS: step 2 says what to do; a click outside keeps the panel; the note hides');
+
   // ---- Build the book: its own page slides in; then Next goes on.
   await page.evaluate(() => [...document.querySelectorAll('.layout-apply-buttons .btn')].find((b) => /build the book/i.test(b.textContent))?.click());
   await page.waitForFunction(() => /The book is ready/.test(document.querySelector('.wizard-slide[data-step="build"]')?.textContent || ''), { timeout: 120000 });
@@ -88,8 +102,10 @@ try {
   const tap = (sel) => page.evaluate((q) => document.querySelector(q).click(), sel);
   const shot = (name) => (process.env.SHOTS ? page.screenshot({ path: `${process.env.SHOTS}/${name}.png` }) : null); // (SHOTS=folder: pictures to look at)
   await shot('wizard-1-build');
-  await tap('.wizard-slide[data-step="build"] [data-act="next"]');
-  assert.equal(await slideAt(), 'translateX(-300%)');
+  assert.ok(await page.$('.wizard-slide[data-step="build"] [data-act="next"]'), 'a Next button too');
+  // (built: the next step opens by itself)
+  await page.waitForFunction(() => document.querySelector('.wizard-track').style.transform === 'translateX(-300%)', { timeout: 10000 });
+  assert.match(await page.$eval('#toast', (t) => t.textContent), /The book is built\. Step 4/);
   assert.deepEqual(await shown(), ['media']);
   assert.match(await page.$eval('.wizard-slide[data-step="media"]', (n) => n.textContent), /Audio and video/);
   await sleep(600); await shot('wizard-2-media');

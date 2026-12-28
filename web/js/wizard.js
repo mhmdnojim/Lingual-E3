@@ -2,7 +2,7 @@
  * The steps of making a book, in ONE panel (a dialog): at the top the steps (each can be opened again),
  * below them one page per step. Going on (Next) slides the page out to the left and the next one in from
  * the right; going back (Previous) slides the other way. Every page stays in the panel, so a step can be
- * opened again (the page layouts too) without closing anything.
+ * opened again (the page layouts too) without closing anything. A click outside the panel does not close it.
  *
  *   const w = new Wizard('Add a book');
  *   w.put(0, node);   // the page of step 0 (replaces what it had)
@@ -30,8 +30,10 @@ export class Wizard {
     this.slides = STEPS.map(([key]) => el('section', { class: 'wizard-slide', dataset: { step: key }, inert: true, 'aria-hidden': 'true' }));
     this.track = el('div', { class: 'wizard-track' }, ...this.slides);
     this.root = el('div', { class: 'wizard' }, this.header, el('div', { class: 'wizard-view' }, this.track));
+    this.onClose = null; // (what its owner does when the panel is closed)
     this.draw();
-    openDialog(title, this.root);
+    // A click outside the panel does not close it (a book being made, a layout being checked): only its ×, or Esc.
+    openDialog(title, this.root, () => this.onClose?.(), { keep: true });
   }
 
   /** Still open (the dialog was not closed or used for something else). */

@@ -4,7 +4,13 @@ Two engines, the same result ({"w", "h", "lines": [{"words": [{"t", "x", "y", "w
 format web/tools/segment_text.py reads):
 - Tesseract, when it is installed (on a Linux web host: apt install tesseract-ocr);
 - else, on Windows, the OCR built into Windows (web/tools/ocr_windows.ps1).
+
+Tesseract reads the pages of a book a few at a time (one thread each: many pages are read sooner,
+and the server goes on serving). A page the accurate models take too long for (a big photo) is read
+with the standard ones; a page even those cannot read in time is given back empty, marked
+'unread': the book is made without its words, and it can be read again later.
 """
+import concurrent.futures
 import csv
 import io
 import json
@@ -114,10 +120,18 @@ def passes(language, english=False, second=None):
     return [language, second]
 
 
-def read_pages(pngs, language='en', english=False, progress=None, second=None, page_done=None):
+# Tesseract: pages read at once (each in one thread), and how long one may take with the accurate
+# models, then with the standard ones.
+AT_ONCE = max(1, min(3, (os.cpu_count() or 2) - 1))
+BEST_SECONDS, PLAIN_SECONDS = 180, 240
+
+
+def read_pages(pngs, language='en', english=False, progress=None, second=None, page_done=None, page_read=None):
     """Raw OCR of each image path (PNG), in order. One call for all pages (starting the
     engine takes a moment). second: the pages also have this language (read by OCR made for it
-    too; english: it is English). progress(k): pass k of passes() starts. page_done(k): k pages are read (Tesseract)."""
+    too; english: it is English). progress(k): pass k of passes() starts. page_done(k): k pages are read (Tesseract).
+    page_read(i, raw): page i has just been read (Tesseract; pages are read a few at a time, not in order).
+    A page Tesseract cannot read in time: {'lines': [], 'unread': 'timeout'}."""
     progress = progress or (lambda k: None)
     second = second_of(language, english, second)
     which = engine()
@@ -138,12 +152,7 @@ def read_pages(pngs, language='en', english=False, progress=None, second=None, p
         if (second == 'en' or language in ('zh-Hans', 'zh-Hant', 'ja', 'ko')) and language != 'en' and 'en' in installed():
             code += '+eng'  # pinyin, romaji and English words in these books
         progress(0)
-        out = []
-        for p in pngs:
-            out.append(_tesseract(p, code))
-            if page_done:
-                page_done(len(out))
-        return out
+        return _tesseract_pages(pngs, code, page_done, page_read)
     # (Windows' Chinese reads Latin letters too, but not the tone marks of pinyin well: ǎ -> ä; and
     # English much worse than English OCR, so with English on the pages both read them.)
     progress(0)
@@ -168,13 +177,55 @@ def _best_args(language):
     return []
 
 
-def _tesseract(png, language='eng'):
+def _tesseract_pages(pngs, code, page_done=None, page_read=None):
+    """The pages read by Tesseract, a few at a time (one page alone: with all its threads)."""
+    out = [None] * len(pngs)
+    count, lock = [0], threading.Lock()
+
+    def one(i):
+        raw = _tesseract(pngs[i], code, alone=len(pngs) == 1)
+        out[i] = raw
+        if page_read:
+            page_read(i, raw)
+        with lock:
+            count[0] += 1
+            n = count[0]
+        if page_done:
+            page_done(n)
+
+    if len(pngs) == 1 or AT_ONCE == 1:
+        for i in range(len(pngs)):
+            one(i)
+        return out
+    pool = concurrent.futures.ThreadPoolExecutor(AT_ONCE)
+    try:
+        for f in [pool.submit(one, i) for i in range(len(pngs))]:
+            f.result()  # (an error, e.g. a language not installed: the pages not started are not read)
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    return out
+
+
+def _tesseract(png, language='eng', alone=True):
+    """One page. alone: Tesseract may use all its threads (else one: other pages are read beside it)."""
     best = _best_args(language)
-    r = subprocess.run(['tesseract', png, 'stdout', '-l', language, *best, '--psm', '3', 'tsv'],
-                       capture_output=True, timeout=300)
-    if best and (r.returncode or b'level\t' not in r.stdout):
-        # (a model the accurate folder lacks, e.g. chi_sim_vert for vertical text: the standard models read it)
-        r = subprocess.run(['tesseract', png, 'stdout', '-l', language, '--psm', '3', 'tsv'], capture_output=True, timeout=300)
+    env = None if alone else {**os.environ, 'OMP_THREAD_LIMIT': '1'}
+    r = None
+    if best:
+        try:
+            r = subprocess.run(['tesseract', png, 'stdout', '-l', language, *best, '--psm', '3', 'tsv'],
+                               capture_output=True, timeout=BEST_SECONDS, env=env)
+        except subprocess.TimeoutExpired:
+            r = None  # (too slow with the accurate models, e.g. a big photo: the standard ones are much faster)
+        else:
+            if r.returncode or b'level\t' not in r.stdout:
+                r = None  # (a model the accurate folder lacks, e.g. chi_sim_vert for vertical text: the standard models read it)
+    if r is None:
+        try:
+            r = subprocess.run(['tesseract', png, 'stdout', '-l', language, '--psm', '3', 'tsv'],
+                               capture_output=True, timeout=PLAIN_SECONDS, env=env)
+        except subprocess.TimeoutExpired:
+            return {'w': 0, 'h': 0, 'angle': 0, 'lines': [], 'unread': 'timeout'}
     if r.returncode:
         message = r.stderr.decode('utf-8', 'replace')[-300:] or 'Tesseract failed.'
         if 'Failed loading language' in message or 'Error opening data file' in message:

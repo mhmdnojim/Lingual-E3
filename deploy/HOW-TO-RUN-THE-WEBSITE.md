@@ -134,7 +134,28 @@ If the website says "Too many tries", wait 15 minutes, or run `systemctl restart
 
 ---
 
-## 6. Move the website to a new server
+## 6. Adding a book: the steps
+
+After a PDF or photos are uploaded, the book is made in steps, in one window:
+
+1. **Add the file**: the upload.
+2. **Check the pages** (optional): boxes show where the text of each page is, and numbers show the
+   order it is read in. Fix a wrong box if you like. Nothing is read yet. Then press
+   **Apply changes & build the book**.
+3. **Build the book**: now every page is read (OCR), a few pages at a time. It shows how many pages
+   are read and about how long is left. A Chinese book of 260 pages can take an hour or more.
+   When it is done, the next step opens by itself.
+4. to 7. **Audio & video**, **Voice & sharing**, **Translations & voices** (admins), **Finish**: each says what it is for; the optional ones can be skipped with Next.
+
+- A click outside the window does not close it. If you close it with ×, the book goes on being built
+  on the server. **My books** shows how far it is.
+- A page that takes too long to read (a big photo, or a busy server) does not stop the book. The book
+  is made without that page's words, and step 3 names the page. To read it again: Check the pages →
+  that page → Read tab → **Read this page only**.
+
+---
+
+## 7. Move the website to a new server
 
 This is what we did on 28 December 2026, when the old server's subscription ended.
 
@@ -205,7 +226,7 @@ https://dolinguabooks.com/web/ opens, and www and the server's own name lead the
 
 ---
 
-## 7. The domain
+## 8. The domain
 
 - `dolinguabooks.com` is paid until **9 November 2027**. Keep **auto-renewal** on.
 - **The records** (hPanel → Domains → dolinguabooks.com → DNS / Nameservers):
@@ -223,13 +244,14 @@ https://dolinguabooks.com/web/ opens, and www and the server's own name lead the
 
 ---
 
-## 8. When something is wrong
+## 9. When something is wrong
 
 | What you see | What to do |
 |---|---|
 | The website doesn't open at all | `systemctl restart lingua-books`, then look: `systemctl status lingua-books --no-pager` |
 | You need to see the app's errors | `journalctl -u lingua-books -n 50 --no-pager` |
-| HTTPS error, or "not secure" | Check that the domain points to this server (part 6, step 5). Then `systemctl restart caddy` and `journalctl -u caddy -n 50 --no-pager` |
+| HTTPS error, or "not secure" | Check that the domain points to this server (part 7, step 5). Then `systemctl restart caddy` and `journalctl -u caddy -n 50 --no-pager` |
+| Building a book stopped with an error | Press **Try again** in step 3. If the window is closed: open the book from **My books** (it opens at step 2) and press **Apply changes & build the book**. The pages read already are kept, so it goes faster. |
 | The page is empty or old after a change | Press **Ctrl+F5**. The app keeps a copy in the browser so it works offline. |
 | "Too many tries" when logging in | Wait 15 minutes, or `systemctl restart lingua-books` |
 | `command not found` after typing an e-mail | Ctrl+C stopped the command at its question. Run the command again and press Enter. |
@@ -237,7 +259,7 @@ https://dolinguabooks.com/web/ opens, and www and the server's own name lead the
 
 ---
 
-## 9. Keep these secret
+## 10. Keep these secret
 
 Never put these in a chat, a screenshot you share, or the GitHub code (**the GitHub code is
 public**):

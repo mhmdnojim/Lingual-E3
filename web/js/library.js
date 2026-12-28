@@ -112,6 +112,9 @@ function step(title, node) {
 }
 
 const when = (t) => new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+/** Pages named in a sentence: "Page 4", "Pages 1, 5 and 9", "Pages 1, 2, 3 … (12 pages)". */
+const pagesSaid = (list) => (list.length === 1 ? `Page ${list[0]}`
+  : list.length <= 6 ? `Pages ${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : `Pages ${list.slice(0, 3).join(', ')} … (${list.length} pages)`);
 
 // ---------------------------------------------------------------- Branches: folders in folders (admins make them)
 
@@ -1527,6 +1530,7 @@ export class Library {
     // The steps are one panel: when the book is made, "Next" slides on to its audio and video (not for the reader's own editing).
     const wizardFlow = !returnToReader && steps;
     layoutNode = designEditor({
+      steps: wizardFlow && book.status !== 'ready' ? this.layoutGuide() : null,
       finishLabel: () => (wizardFlow ? 'Next: audio & video' : 'Finished: go to the app'),
       onFinished: () => {
         if (!wizardFlow) { closeDialog(); return; }
@@ -1597,12 +1601,16 @@ export class Library {
           allMade();
         } else {
           // The first making of the book: its own step of the panel, with its progress; then on to the next one.
-          const build = this.wizardBuild(book);
-          try {
-            await this.makeAll(book, options, n, { stayInLayouts: true, reportProgress: (m) => { reportProgress?.(m); build.say(m); } });
-            allMade();
-            build.done();
-          } catch (err) { build.fail(err.message); throw err; }
+          const run = async () => {
+            const build = this.wizardBuild(book);
+            this.building = book.id;
+            try {
+              await this.makeAll(book, options, n, { stayInLayouts: true, reportProgress: (m) => { reportProgress?.(m); build.say(m); } });
+              allMade();
+              build.done(book.unread || []);
+            } catch (err) { build.fail(err.message, () => run().catch(() => {})); throw err; } finally { if (this.building === book.id) this.building = null; }
+          };
+          await run();
         }
         return true;
       },
@@ -1626,7 +1634,11 @@ export class Library {
       const j = await api('GET', `/api/books/${book.id}/job`);
       const job = j.job || {};
       if (job.state === 'error') throw new Error(job.error || 'The page could not be made.');
-      if (job.state === 'done') { book.updated = j.book?.updated || Math.floor(Date.now() / 1000); break; }
+      if (job.state === 'done') {
+        book.updated = j.book?.updated || Math.floor(Date.now() / 1000);
+        if (job.unread?.length) toast(`${pagesSaid(job.unread)} could not be read in time: try again later (Read this page only).`);
+        break;
+      }
       reportProgress?.(`${job.stage || 'Making the page…'}${job.total > 1 ? ` (${Math.round((job.done / job.total) * 100)}%)` : ''}`);
     }
     this.app.forgetBook(book.id);
@@ -1650,7 +1662,10 @@ export class Library {
       for (;;) {
         await new Promise((r) => { setTimeout(r, 800); });
         const j = await api('GET', `/api/books/${book.id}/job`);
-        if (j.status === 'ready') { if (stayInLayouts) Object.assign(book, { status: 'ready', updated: j.book?.updated || Math.floor(Date.now() / 1000) }); break; }
+        if (j.status === 'ready') {
+          if (stayInLayouts) Object.assign(book, { status: 'ready', updated: j.book?.updated || Math.floor(Date.now() / 1000), unread: j.job?.unread || [] });
+          break;
+        }
         if (j.status === 'error') throw new Error(j.error || 'The pages could not be made.');
         const job = j.job || {};
         show(job.total ? job.done / job.total : 0, job.stage || 'Making the pages…');
@@ -1684,6 +1699,8 @@ export class Library {
       this.wiz = new Wizard(title || 'Add a book', { hidden: this.mayPrepare ? [] : ['prepare'] });
       this.wiz.canGo = (i) => this.wiz.filled(i) || (this.wiz.ctx?.book.status === 'ready' && i >= STEP.media);
       this.wiz.onGo = (i) => this.wizardGoto(i);
+      // (closed while the book is being built: the server goes on; My books shows how far it is)
+      this.wiz.onClose = () => { if (this.building) toast('The book goes on being built on the server. My books shows how far it is; open it there when it is ready.', 8000); };
     } else if (title) this.wiz.setTitle(title);
     this.wiz.put(index, node);
     this.wiz.show(index);
@@ -1716,14 +1733,33 @@ export class Library {
   /** May this user get whole books ready on the server (their translations and voices)? An admin. */
   get mayPrepare() { return !!this.user?.admin; }
 
-  /** Step 3: the making of the book (its progress); {say, done, fail}. */
+  /** The guide of step 2, above the page layouts of a book not built yet: what the step is for, and what to do. */
+  layoutGuide() {
+    const guide = el('div', { class: 'layout-guide', role: 'note' },
+      el('p', {}, el('b', {}, 'Check the pages (optional). '),
+        'Boxes show where the text is; numbers, the reading order. Fix a wrong box, then press ',
+        el('b', {}, 'Apply changes & build the book'), ': step 3 reads every page and goes on by itself.'),
+      el('button', { class: 'link-btn', type: 'button', title: 'Hide this note', onclick: () => {
+        guide.closest('.design-editor')?.classList.remove('has-steps'); // (its rows as without a guide)
+        guide.remove();
+        store.set('layoutGuideHidden', true);
+      } }, 'Hide'));
+    return store.get('layoutGuideHidden', false) ? null : guide;
+  }
+
+  /** Step 3: the making of the book (its progress); {say, done(unread pages), fail(message, again)}. */
   wizardBuild() {
     const bar = el('div', { class: 'rec-progress offline-progress busy' }, el('div'));
     const stage = el('p', { class: 'hint', role: 'status' }, 'Starting…');
+    const note = el('p', { class: 'hint wizard-note', 'aria-live': 'polite' });
     const buttons = el('div', { class: 'form-buttons' });
     this.wizardAt(STEP.build, el('div', { class: 'lib-form wizard-page' }, el('h3', { class: 'lib-progress-title' }, 'Building the book'),
-      el('p', { class: 'hint' }, 'Every page is read and saved. A long book takes several minutes: keep this window open.'), bar, stage, buttons));
+      el('p', { class: 'hint' }, 'Every page is read and saved, a few pages at a time. A long book takes a long time: the time left is shown below. ',
+        'You can close this window: the book goes on being built on the server, and My books shows how far it is. ',
+        'When it is ready, the next step opens by itself.'), bar, stage, note, buttons));
     const back = el('button', { class: 'btn', type: 'button', dataset: { act: 'back' }, onclick: () => this.wiz.show(STEP.layout) }, 'Previous');
+    const next = () => el('button', { class: 'btn primary', type: 'button', dataset: { act: 'next' }, onclick: () => this.wizardGoto(STEP.media) }, 'Next: audio & video');
+    const wiz = this.wiz;
     return {
       say: (message) => {
         const pct = /\((\d+)%\)/.exec(message);
@@ -1731,18 +1767,33 @@ export class Library {
         bar.firstChild.style.width = pct ? `${pct[1]}%` : '';
         stage.textContent = message;
       },
-      done: () => {
+      done: (unread = []) => {
         bar.classList.remove('busy', 'offline-progress'); bar.firstChild.style.width = '100%';
         stage.textContent = 'The book is ready.';
-        this.wiz.markDone(STEP.build);
-        buttons.replaceChildren(back, el('span', { class: 'push' }),
-          el('button', { class: 'btn primary', type: 'button', dataset: { act: 'next' }, onclick: () => this.wizardGoto(STEP.media) }, 'Next: audio & video'));
+        if (!wiz.open) return;
+        wiz.markDone(STEP.build);
+        buttons.replaceChildren(back, el('span', { class: 'push' }), next());
+        if (unread.length) { // (something to do: told here, and the panel stays on this step)
+          note.classList.add('form-msg');
+          note.textContent = `${pagesSaid(unread)} could not be read in time (a big picture, or the server was busy): `
+            + `${unread.length === 1 ? 'its' : 'their'} words are missing. To read ${unread.length === 1 ? 'it' : 'them'} again: Previous → `
+            + `page ${unread[0]} → Read tab → “Read this page only”. Or go on, and do it later.`;
+          return;
+        }
+        note.textContent = 'Next: audio and video (optional)…';
+        setTimeout(() => {
+          if (!wiz.open || wiz.index !== STEP.build) return; // (closed, or another step opened meanwhile)
+          this.wizardGoto(STEP.media);
+          toast('The book is built. Step 4: add its audio and video, or press Next to skip.');
+        }, 1500);
       },
-      fail: (message) => {
+      fail: (message, again) => {
         bar.classList.remove('busy', 'offline-progress');
         stage.textContent = `The book could not be made: ${message}`;
         stage.classList.add('form-msg');
-        buttons.replaceChildren(back);
+        note.textContent = 'Press Try again. The pages read already are kept, so it goes faster. If it fails again, send this message to the website’s admin.';
+        buttons.replaceChildren(back, el('span', { class: 'push' }),
+          again ? el('button', { class: 'btn primary', type: 'button', dataset: { act: 'again' }, onclick: again }, 'Try again') : null);
       },
     };
   }
