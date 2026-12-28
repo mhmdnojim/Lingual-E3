@@ -47,6 +47,24 @@ class NumbersTest(unittest.TestCase):
         self.assertEqual([t for t, _, _ in tracks.marks(doc)], [(15, 4)])
         self.assertEqual([t for t, _, _ in tracks.marks(page('15-3'))], [(15, 3)])
 
+    def test_a_word_list(self):
+        # One recording for each word of a word list, "121. 等到.mp3" (in folders by unit or not): beside its number and word.
+        self.assertEqual([tracks.entry_of(n) for n in ('121. 等到.mp3', '1. 啊.mp3', '125-地铁.MP3', 'Unit 7/126 地铁站.mp3',
+                                                      '130.東北.mp3', 'AEF_SB_1.26.mp3', '01.mp3', 'intro.mp3')],
+                         [(121, '等到'), (1, '啊'), (125, '地铁'), (126, '地铁站'), (130, '東北'), None, None, None])
+        docs = {'40': page('目标词语 Target words', '121.等到 122.等于 123.低', '速记 Quick memory',
+                           '121 等到 dĕngdào prep. by the time', '有的人 等到 病了 才', '122 等 于 děngyú v. be equal to'),
+                '41': page('l23 低 dī adj. low', '1 2 3 4', '124 地救 dìqiú n. earth', '7')}  # (l23: 1 read as l; 124: one character read wrongly)
+        names = ('121. 等到.mp3', '122. 等于.mp3', '123. 低.mp3', '124. 地球.mp3', '140. 懂.mp3', '1. 啊.mp3', '7. 办.mp3')
+        items = [{'file': f'{k}.mp3', 'name': name, 'kind': 'audio', 'track': None} for k, name in enumerate(names)]
+        out, unplaced = tracks.buttons(items, docs, lambda f: f'/m/{f}')
+        x = round(100 - 0.7 * 30)
+        self.assertEqual({n: [(a['title'], a['x'], a['y']) for a in b] for n, b in out.items()},
+                         {'40': [('121. 等到', x, 265), ('122. 等于', x, 365),  # (beside the entry, not in the table above it)
+                                 ('123. 低', round(220 - 0.7 * 30), 165)],  # (only in the table on this page)
+                          '41': [('123. 低', x, 115), ('124. 地球', x, 215)]})
+        self.assertEqual([it['name'] for it in unplaced], ['140. 懂.mp3', '1. 啊.mp3', '7. 办.mp3'])  # (not "1 2 3 4", nor a page's number)
+
     def test_small_print_read_again(self):
         # "02-1" read again bigger (ocr.small_print), as OCR may read its 0 (O); not words or one digit.
         self.assertEqual([tracks.label_of(t) for t in ('02-1', 'O2-1', '(02-4)', '15—3', '»)02-1', '©02-3', 'oot', '2-', 'O-l', '1-2-3', 'Ab3-4', '02-1.')],

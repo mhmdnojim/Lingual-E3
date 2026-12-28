@@ -146,6 +146,15 @@ After a PDF or photos are uploaded, the book is made in steps, in one window:
    are read and about how long is left. A Chinese book of 260 pages can take an hour or more.
    When it is done, the next step opens by itself.
 4. to 7. **Audio & video**, **Voice & sharing**, **Translations & voices** (admins), **Finish**: each says what it is for; the optional ones can be skipped with Next.
+   In **Audio & video**, **Add a folder…** takes every recording in the folder, its subfolders too
+   ("Unit 1", "Unit 2"…). A play button goes on the page where each one's number is printed:
+   - a CD track: `…_1.26.mp3` goes where **1.26** is printed (or **15-4** beside a loudspeaker);
+   - a word list, one recording for each word: `121. 等到.mp3` goes beside **121 等到** (the number with the
+     same word after it). If the word is also in the unit's "Target words" table on that page, the
+     button goes beside the word's own entry.
+
+   Recordings not found on any page are named under the buttons. Put them by hand (correction mode →
+   Play buttons), or fix the page's text and press **Put their buttons on the pages again**.
 
 - A click outside the window does not close it. If you close it with ×, the book goes on being built
   on the server. **My books** shows how far it is.

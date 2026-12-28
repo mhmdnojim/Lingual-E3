@@ -9,6 +9,11 @@ on every page where that number is printed — where a recording is marked in th
 or listen…" (OCR reads the ⊙ as 0: "01.26"), over the ⊙. Kept in tracks.json; the buttons with the
 page's others in migration-assets.json ('added': ours, made again when placed again).
 
+The recordings of a word list, one for each word: "121. 等到.mp3" (the word's number in the book's list,
+then the word; in folders "Unit 1", "Unit 2"… or not). Its button goes where that number is printed
+with that word after it ("121 等到 děngdào prep. …"): beside the number. On a page where it is printed
+twice (the unit's "Target words" table, and the word's own entry), beside the entry's.
+
 The owner can change them by hand (correction mode → Play buttons): a button put where they click
 ('manual': kept when the buttons are placed again), one moved (then manual) or taken away. On the
 pages where it was moved or taken away, a recording's button is not put again ('skip' in its item).
@@ -17,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import unicodedata
 
 KINDS = {'.mp3': 'audio', '.m4a': 'audio', '.wav': 'audio', '.ogg': 'audio', '.mp4': 'video', '.webm': 'video'}
 ICON = '0OoQ©®⊙'  # (the ⊙ before a track's number, as OCR reads it)
@@ -43,6 +49,57 @@ def track_of(name):
     """The track's number in a file's name: (1, 26) for "…_1.26.mp3" (1.02 and 1.2 the same), or None."""
     m = NAME.search(name)
     return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+ENTRY = re.compile(r'^(\d{1,4})\s*[.、:_)-]?\s*(.+?)\s*\.\w+$')  # a word list's recording: "121. 等到.mp3"
+NUMBER = re.compile(r'^([0-9OoIl|]{1,4})[.、:)]?(.*)$')  # in a page: "121", "121.", "121等到" (OCR glued them), "l21"
+
+
+def plain(text):
+    """A word as it is compared: its letters and digits only (no spaces, dots, brackets), small letters."""
+    return ''.join(ch for ch in unicodedata.normalize('NFKC', str(text or '')).lower() if ch.isalnum())
+
+
+def entry_of(name):
+    """The number and word of a word list's recording: (121, '等到') for "121. 等到.mp3"; None for a
+    track's number (track_of), or a name with no word after its number."""
+    if track_of(name):
+        return None
+    m = ENTRY.match(os.path.basename(str(name or '')))
+    word = plain(m.group(2)) if m else ''
+    return (int(m.group(1)), word) if word and not word.isdigit() else None
+
+
+def _same_word(word, texts):
+    """Is the word printed in these words (the ones after its number, in its line)? Read as one word or
+    several (OCR reads a Chinese word's characters one by one), or with more after it ("地铁dìtiě");
+    one character of two or more read wrongly by OCR still counts (half of them right)."""
+    joined = ''
+    for t in texts:
+        joined += t
+        if len(joined) >= len(word):
+            break
+    joined = joined[:len(word)]
+    if joined == word:
+        return True
+    return len(word) >= 2 and len(joined) == len(word) and sum(a == b for a, b in zip(word, joined)) * 2 >= len(word)
+
+
+def entries(doc):
+    """The numbers of a word list printed on a page: {number: [(word number, the words after it in its
+    line (plain), its place: first in its line and printed alone (2), first in its line (1), or else (0))]}."""
+    words, lines, out = doc['words'], {}, {}
+    for k, w in enumerate(words):
+        lines.setdefault(w[5], []).append(k)
+    for line in lines.values():
+        for i, k in enumerate(line):
+            m = NUMBER.match(str(words[k][4]).strip())
+            if not m or not any(ch.isdigit() for ch in m.group(1)):  # (one real digit at least: OCR reads 1 as l, I)
+                continue
+            texts = [plain(m.group(2))] + [plain(words[j][4]) for j in line[i + 1:i + 9]]
+            place = (2 if words[k][4].strip().isdigit() else 1) if i == 0 else 0
+            out.setdefault(int(m.group(1).translate(DIGITS)), []).append((k, texts, place))
+    return out
 
 
 def marks(doc):
@@ -106,10 +163,12 @@ def buttons(items, docs, address, small=None):
     small: {page number: [[text, x, y, w, h]]}, the small print of the pages read again bigger
     (library.scan_labels): a recording whose number is not in the pages' text is looked for there —
     smaller than most words of its page (a label beside a loudspeaker, not a number in the text)."""
-    by_track = {}
+    by_track, by_entry = {}, {}
     for it in items:
         if it.get('track'):
             by_track.setdefault(tuple(it['track']), it)  # (two with one number: the first)
+        elif e := entry_of(it.get('name')):
+            by_entry.setdefault(e, it)
     out, placed, in_text = {}, set(), set()
 
     def put(n, it, x, y):
@@ -127,6 +186,14 @@ def buttons(items, docs, address, small=None):
             in_text.add(t)
             x, y, w, h = doc['words'][k][:4]
             put(n, it, x + 0.45 * h if icon else x - 0.7 * h, y + h / 2)
+        if by_entry:  # (a word list's: beside its number, the best place on the page, the last of those)
+            printed = entries(doc)
+            for (number, word), it in by_entry.items():
+                found = [(place, k) for k, texts, place in printed.get(number, ()) if _same_word(word, texts)]
+                if not found or str(n) in (it.get('skip') or ()):
+                    continue
+                x, y, w, h = doc['words'][max(found)[1]][:4]
+                put(n, it, x - 0.7 * h, y + h / 2)
     for n, words in (small or {}).items():
         heights = sorted(w[3] for w in (docs.get(n) or {}).get('words', []) if w[3] > 0)
         usual = heights[len(heights) // 2] if heights else 0

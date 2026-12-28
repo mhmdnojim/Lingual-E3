@@ -2158,7 +2158,7 @@ Every page’s picture is drawn again from it. Nothing else changes.`)) return;
       el('button', { class: 'btn media-add-folder', type: 'button', onclick: () => folder.click() }, 'Add a folder…'),
       el('button', { class: 'btn primary media-add-files', type: 'button', onclick: () => files.click() }, 'Add files…'),
       el('button', { class: 'btn danger-btn', type: 'button', hidden: true, onclick: () => removeAll() }, 'Take them all out'),
-      el('button', { class: 'btn', type: 'button', hidden: true, title: 'Look again on every page for the number of each recording (⊙1.26, or 15-4 beside a loudspeaker) and put its play button there',
+      el('button', { class: 'btn', type: 'button', hidden: true, title: 'Look again on every page for the number of each recording (⊙1.26, 15-4 beside a loudspeaker, or a word list’s 121 等到) and put its play button there',
         onclick: async (e) => {
           const button = e.currentTarget; button.disabled = true; state.textContent = 'Putting their buttons on the pages…';
           try { show(await api('POST', `/api/books/${b.id}/tracks/place`)); changed(); } catch (err) { state.textContent = err.message; }
@@ -2263,7 +2263,7 @@ Every page’s picture is drawn again from it. Nothing else changes.`)) return;
       buttons[3].hidden = !d.files;
       const lost = d.unplaced.length ? ` Not found on a page: ${d.unplaced.slice(0, 6).join(', ')}${d.unplaced.length > 6 ? ` and ${d.unplaced.length - 6} more` : ''}.` : '';
       state.textContent = d.files ? `${d.files} recording${d.files === 1 ? '' : 's'} (${Math.round(d.bytes / 2 ** 20)} MB): ${d.placed} with a play button on their page.${lost}`
-        : 'None yet. Add the folder of the book’s audio (and video), for example its Student’s Book CD: a play button goes where each one’s number is printed on the pages (⊙1.26 → …_1.26.mp3).';
+        : 'None yet. Add the folder of the book’s audio (and video), for example its Student’s Book CD: a play button goes where each one’s number is printed on the pages (⊙1.26 → …_1.26.mp3). A word list’s recordings too, one for each word: beside its number and word (121 等到 → 121. 等到.mp3), in folders by unit or not.';
       if (Array.isArray(d.items)) items = d.items; else if (!d.files) items = [];
       canTranscribe = !!d.canTranscribe;
       renderScripts();
