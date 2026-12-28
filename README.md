@@ -21,6 +21,7 @@ for learning languages:
 - **On your computer** (Windows): install Python, then double-click `Start Lingua Books.bat`.
   All about using it: [web/README.md](web/README.md).
 - **As a public website** on your own server (Ubuntu, HTTPS): [deploy/README.md](deploy/README.md).
+  Looking after it (updates, backups, passwords, a new server): [deploy/HOW-TO-RUN-THE-WEBSITE.md](deploy/HOW-TO-RUN-THE-WEBSITE.md).
 
 ## How it is made
 

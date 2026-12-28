@@ -13,6 +13,8 @@ Paid, with a key:
   (translate.py, tts.py).
 Free, without a key: Google's free translator and Microsoft's Natural voices (edge-tts): shown as
 working or not (the last time they were used, or tested now).
+The e-mail account the website sends the code of "Forgot password?" from (mailer.py): its server,
+port, address and password (kept like a key: never sent back), and the sender's name.
 """
 import json
 import threading
@@ -37,6 +39,7 @@ SERVICES = {
 MODELS = {'speechModel': 'scribe_v2', 'imageModel': 'gpt-image-1', 'layoutModel': 'gpt-4.1'}
 TEXTS = {'azureSpeechRegion': 'eastasia'}
 FREE = {'translator': 'Google’s free translator', 'voices': 'Microsoft’s Natural voices (free)'}
+MAIL = ('mailHost', 'mailPort', 'mailUser', 'mailPassword', 'mailName')
 
 _lock = threading.Lock()
 _state = {}  # service -> {'ok': bool, 'at': time, 'said': str}  (the last time it was used or tested)
@@ -79,9 +82,14 @@ def listing():
         out.append(row)
     free = [{'key': k, 'name': name, 'state': _state.get(k)} for k, name in FREE.items()]
     client_id = str(config.get('googleClientId') or '').strip()
+    import mailer
+    m = mailer.settings(config)
     return {'services': out, 'free': free,
             # A web OAuth client ID is public by design; the Google client secret is not used.
-            'google': {'clientId': client_id, 'enabled': bool(client_id)}}
+            'google': {'clientId': client_id, 'enabled': bool(client_id)},
+            'mail': {'host': m['host'], 'port': m['port'], 'user': m['user'], 'name': m['name'],
+                     'saved': bool(m['password']), 'hint': _hint(m['password']) if m['password'] else '',
+                     'ready': mailer.ready(config), 'state': _state.get('mail')}}
 
 
 def save(changes):
@@ -115,11 +123,38 @@ def save(changes):
             if v and not __import__('re').fullmatch(r'[A-Za-z0-9-]{10,260}\.apps\.googleusercontent\.com', v):
                 raise ServiceError('Enter a Google OAuth Web client ID ending in .apps.googleusercontent.com.')
             clean[k] = v or None
+        elif k in MAIL:
+            clean[k] = _mail_value(k, changes[k])
+            with _lock:
+                _state.pop('mail', None)
         else:
             raise ServiceError('Unknown setting.')
     clean['savedAt'] = saved_at
     auth.set_config(**clean)
     return listing()
+
+
+def _mail_value(k, raw):
+    """One setting of the e-mail account, checked ('' or None: taken out)."""
+    import mailer
+    v = str(raw or '').strip()
+    if not v:
+        return None
+    if any(c in v for c in '\r\n'):
+        raise ServiceError('E-mail: one line only.')
+    if k == 'mailHost' and not mailer.HOST_RE.match(v):
+        raise ServiceError('E-mail: the server is a name such as smtp.gmail.com or smtp.hostinger.com.')
+    if k == 'mailPort':
+        if not v.isdigit() or int(v) not in mailer.PORTS:
+            raise ServiceError('E-mail: the port is 465 (or 587).')
+        return int(v)
+    if k == 'mailUser' and not mailer.ADDRESS_RE.match(v):
+        raise ServiceError('E-mail: the address the e-mails are sent from, such as books@example.com.')
+    if k == 'mailPassword' and len(v) > 300:
+        raise ServiceError('E-mail: this is not a password.')
+    if k == 'mailName' and len(v) > 60:
+        raise ServiceError('E-mail: the sender’s name is 60 characters at most.')
+    return v
 
 
 # ---------------------------------------------------------------- Tests ("does the key work?")
@@ -135,11 +170,27 @@ def _http(req, timeout=20):
         raise ServiceError(f'Could not be reached ({getattr(e, "reason", e)}).')
 
 
-def test(service):
-    """Try a service now: {'ok', 'said'} (noted too). A key is tried with the cheapest request."""
+def test(service, to=''):
+    """Try a service now: {'ok', 'said'} (noted too). A key is tried with the cheapest request;
+    the e-mail account sends a test e-mail to `to` (the owner)."""
     config = auth.config()
     try:
-        if service in ('speechKey', 'speechKey2'):
+        if service == 'mail':
+            import accounts
+            import mailer
+            if not mailer.ready(config):
+                raise ServiceError('Fill in the server, the address and the password, then Save.')
+            to = to if mailer.ADDRESS_RE.match(str(to or '')) else next(iter(sorted(accounts.ADMINS)), '')
+            if not to:
+                raise ServiceError('There is no e-mail address to send the test to.')
+            try:
+                mailer.send(to, 'Lingua Books: a test e-mail',
+                            'This e-mail says that your website can send e-mails.\n'
+                            'People who forget their password can now get a code by e-mail.\n\n-- Lingua Books')
+            except mailer.MailError as e:
+                raise ServiceError(str(e))
+            said = f'A test e-mail was sent to {to}. Look in its inbox (and spam).'
+        elif service in ('speechKey', 'speechKey2'):
             key = config.get(service)
             if not key:
                 raise ServiceError('No key is saved.')

@@ -2,7 +2,8 @@
  * The API part of the Admin page (web/services.py): only the owner of the website sees it. Every
  * online service the app uses, whether its key is saved (its last 4 characters, never the key),
  * its model, a Test button, and the free services' state. A key is typed into a password box and
- * saved; '' takes it out.
+ * saved; '' takes it out. The e-mail account of "Forgot password?" (mailer.py): server, port,
+ * address, password and the sender's name, with a test e-mail to the owner.
  */
 import { el, toast } from './util.js';
 
@@ -71,6 +72,55 @@ export function servicesAdmin() {
       el('div', { class: 'form-buttons user-acts' }, save, s.saved || s.usesImageKey ? test : null, remove), said);
   }
 
+  function mailSetting() {
+    const m = d.mail || {};
+    const input = (attrs) => el('input', { class: 'input', autocomplete: 'off', spellcheck: 'false', ...attrs });
+    const host = input({ type: 'text', value: m.host || '', placeholder: 'smtp.gmail.com', 'aria-label': 'E-mail server' });
+    const port = input({ type: 'number', value: String(m.port || 465), min: 1, max: 65535, 'aria-label': 'Port' });
+    const user = input({ type: 'email', value: m.user || '', placeholder: 'books@example.com', 'aria-label': 'E-mail address' });
+    const pass = input({ type: 'password', autocomplete: 'new-password', 'aria-label': 'E-mail password',
+      placeholder: m.saved ? `Saved (…${m.hint}); type a new one to change it` : 'Its password (Gmail: an App password)' });
+    const name = input({ type: 'text', value: m.name || 'Lingua Books', maxlength: 60, 'aria-label': 'Sender’s name' });
+    const said = el('p', { class: 'hint service-said', 'aria-live': 'polite' });
+    const field = (label, box) => el('label', { class: 'field' }, el('span', {}, label), box);
+    const save = el('button', { class: 'btn small primary', type: 'button', dataset: { save: 'mail' } }, 'Save e-mail');
+    save.addEventListener('click', async () => {
+      const body = { mailHost: host.value.trim(), mailPort: port.value.trim(), mailUser: user.value.trim(), mailName: name.value.trim() };
+      if (pass.value.trim()) body.mailPassword = pass.value.trim();
+      save.disabled = true;
+      try { d = await api('PUT', '/api/admin/services', body); } catch (err) { said.textContent = err.message; save.disabled = false; return; }
+      toast('E-mail saved. The password is kept on the server only.');
+      draw();
+    });
+    const test = el('button', { class: 'btn small', type: 'button', dataset: { test: 'mail' },
+      title: 'Send an e-mail to your own address now.' }, 'Send a test e-mail');
+    test.addEventListener('click', async () => {
+      test.disabled = true;
+      said.textContent = 'Sending…';
+      try {
+        const r = await api('POST', '/api/admin/services/mail/test');
+        said.textContent = r.said;
+        said.classList.toggle('err', !r.ok);
+      } catch (err) { said.textContent = err.message; }
+      test.disabled = false;
+    });
+    const remove = m.saved ? el('button', { class: 'link-btn', type: 'button', onclick: async () => {
+      if (!confirm('Take the e-mail account out? “Forgot password?” will then say to ask the admin.')) return;
+      try { d = await api('PUT', '/api/admin/services', { mailHost: '', mailPort: '', mailUser: '', mailPassword: '', mailName: '' }); } catch (err) { toast(err.message); return; }
+      draw();
+    } }, 'Take the e-mail account out') : null;
+    return el('div', { class: 'service-group mail-setting', dataset: { service: 'mail' } },
+      el('h3', {}, 'E-mail (for “Forgot password?”)'),
+      el('div', { class: 'service-head' }, el('b', {}, 'The account the website sends e-mails from'),
+        el('span', { class: `badge ${m.ready ? 'public' : ''}` }, m.ready ? 'Ready' : 'Not set'), m.ready ? state(m.state) : null),
+      el('p', { class: 'hint' }, 'When someone forgets their password, the website e-mails them a code. '
+        + 'Gmail: server smtp.gmail.com, port 465, your Gmail address and an App password (Google account → Security → 2-Step Verification → App passwords). '
+        + 'A Hostinger mailbox: smtp.hostinger.com, port 465, the mailbox address and its password.'),
+      el('div', { class: 'service-fields' }, field('Server', host), field('Port', port), field('E-mail address', user),
+        field('Password', pass), field('Sender’s name', name)),
+      el('div', { class: 'form-buttons user-acts' }, save, m.ready ? test : null, remove), said);
+  }
+
   function draw() {
     const groups = Object.entries(GROUPS).map(([g, title]) => el('div', { class: 'service-group' }, el('h3', {}, title),
       ...d.services.filter((s) => s.group === g).map(row)));
@@ -107,6 +157,7 @@ export function servicesAdmin() {
     box.replaceChildren(
       el('p', { class: 'hint' }, 'Only you see this page. Keys are kept on the server (web/server-config.json), never shown again, and never sent to anyone’s browser.'),
       google,
+      mailSetting(),
       ...groups,
       el('div', { class: 'service-group' }, el('h3', {}, 'Free services (no key)'),
         el('p', { class: 'hint' }, 'When one of these fails, its paid backup above is used, if its key is saved.'), ...free));

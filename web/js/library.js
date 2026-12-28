@@ -2519,6 +2519,10 @@ To use another, press Cancel and choose it in “Written by”. You can pause or
     const googleSection = el('div', { class: 'google-auth-section', hidden: true },
       el('p', { class: 'google-auth-divider' }, 'Or continue with Google'), googleHost, googleStatus);
     const go = el('button', { class: 'btn primary', type: 'submit' });
+    // ("Forgot password?": a code by e-mail, on the website only)
+    const forgot = this.me.mode === 'public' && !this.me.student
+      ? el('button', { class: 'link-btn forgot-link', type: 'button', title: 'Get a code by e-mail and choose a new password.',
+        onclick: () => this.forgotDialog(email.value) }, 'Forgot password?') : null;
     const seg = el('div', { class: 'seg', role: 'radiogroup' },
       el('button', { type: 'button', role: 'radio', dataset: { t: 'login' }, onclick: () => set('login') }, 'Log in'),
       el('button', { type: 'button', role: 'radio', dataset: { t: 'signup' }, onclick: () => set('signup') }, 'Create an account'));
@@ -2528,12 +2532,13 @@ To use another, press Cancel and choose it in “Written by”. You can pause or
       nameRow.hidden = terms.hidden = t !== 'signup';
       pw.autocomplete = t === 'signup' ? 'new-password' : 'current-password';
       go.textContent = t === 'signup' ? 'Create the account' : 'Log in';
+      if (forgot) forgot.hidden = t !== 'login';
       msg.textContent = '';
     };
     const form = el('form', { class: 'lib-form' },
       why ? el('p', {}, why) : null, seg,
       el('label', { class: 'field' }, el('span', {}, 'E-mail'), email), nameRow, setupRow,
-      el('label', { class: 'field' }, el('span', {}, 'Password (at least 8 characters)'), pw), trap, terms, msg, googleSection,
+      el('label', { class: 'field' }, el('span', {}, 'Password (at least 8 characters)'), pw), forgot, trap, terms, msg, googleSection,
       el('div', { class: 'form-buttons' }, el('button', { class: 'btn', type: 'button', onclick: closeDialog }, 'Cancel'), go));
     set(tab);
     form.addEventListener('submit', async (e) => {
@@ -2562,6 +2567,75 @@ To use another, press Cancel and choose it in “Written by”. You can pause or
           toast(result.created ? `Welcome, ${this.user.name}!` : 'Logged in with Google.');
         } }).then((enabled) => { googleSection.hidden = !enabled && !googleHost.dataset.error; });
     }
+    email.focus();
+  }
+
+  /**
+   * "Forgot password?": the website e-mails an 8-digit code (it works for 30 minutes); the code and
+   * a new password log the person in. A website without an e-mail account (Admin → API → E-mail)
+   * says to ask the admin, who sets a new password in Admin → Users.
+   */
+  forgotDialog(start = '') {
+    const back = el('button', { class: 'btn', type: 'button', onclick: () => this.accountDialog('login') }, 'Back');
+    if (!this.me.resetByMail) {
+      const contact = this.me.contact;
+      openDialog('Forgot password', el('div', { class: 'lib-form forgot-form' },
+        el('p', {}, 'This website cannot send e-mails yet, so it cannot send you a code.'),
+        el('p', {}, 'Ask the website’s admin to set a new password for you', contact ? el('span', {}, ': ', el('a', { href: `mailto:${contact}` }, contact)) : null, '.'),
+        el('p', { class: 'hint' }, 'The admin: Admin → Users → the account → Set the new password. The owner of the website: deploy/reset-password.sh on the server.'),
+        el('div', { class: 'form-buttons' }, back)));
+      return;
+    }
+    const email = el('input', { type: 'email', class: 'input', autocomplete: 'email', required: true, value: start });
+    const code = el('input', { type: 'text', class: 'input', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 12, required: true,
+      placeholder: '12345678' });
+    const pw = el('input', { type: 'password', class: 'input', autocomplete: 'new-password', minlength: 8, required: true });
+    const msg = el('p', { class: 'form-msg', role: 'alert' });
+    const said = el('p', { 'aria-live': 'polite' });
+    const sendBtn = el('button', { class: 'btn primary', type: 'submit' }, 'Send me a code');
+    const saveBtn = el('button', { class: 'btn primary', type: 'submit' }, 'Save the new password');
+    const again = el('button', { class: 'link-btn', type: 'button', title: 'The code did not come: send a new one (the old one stops working).' }, 'Send a new code');
+    const ask = el('form', { class: 'lib-form forgot-form' },
+      el('p', {}, 'Type the e-mail of your account. The website sends you a code to choose a new password.'),
+      el('label', { class: 'field' }, el('span', {}, 'E-mail'), email), msg,
+      el('div', { class: 'form-buttons' }, back, sendBtn));
+    const msg2 = el('p', { class: 'form-msg', role: 'alert' });
+    const set = el('form', { class: 'lib-form forgot-form' }, said,
+      el('label', { class: 'field' }, el('span', {}, 'Code from the e-mail'), code),
+      el('label', { class: 'field' }, el('span', {}, 'New password (at least 8 characters)'), pw), again, msg2,
+      el('div', { class: 'form-buttons' }, el('button', { class: 'btn', type: 'button', onclick: closeDialog }, 'Cancel'), saveBtn));
+    const sendCode = async () => {
+      const d = await api('POST', '/api/forgot', { email: email.value });
+      said.textContent = `If ${email.value.trim()} has an account here, a code is on its way to it. It works for ${d.minutes || 30} minutes. Look in spam too.`;
+    };
+    ask.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      sendBtn.disabled = true;
+      try { await sendCode(); } catch (err) { msg.textContent = err.message; sendBtn.disabled = false; return; }
+      openDialog('Forgot password', set);
+      code.focus();
+    });
+    again.addEventListener('click', async () => {
+      again.disabled = true;
+      msg2.textContent = '';
+      try { await sendCode(); toast('A new code is on its way.'); } catch (err) { msg2.textContent = err.message; }
+      again.disabled = false;
+    });
+    set.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      saveBtn.disabled = true;
+      try {
+        await api('POST', '/api/reset', { email: email.value, code: code.value, password: pw.value, device: deviceId() });
+      } catch (err) {
+        msg2.textContent = err.message;
+        saveBtn.disabled = false;
+        return;
+      }
+      closeDialog();
+      await this.refreshMe();
+      toast('Your new password is saved. You are logged in.');
+    });
+    openDialog('Forgot password', ask);
     email.focus();
   }
 

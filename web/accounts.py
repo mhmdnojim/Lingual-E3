@@ -279,6 +279,79 @@ def change_password(uid, old, new):
     db.run('UPDATE users SET pw = ?, version = version + 1 WHERE id = ?', (hash_password(str(new)), uid))
 
 
+# ---------------------------------------------------------------- "Forgot password?" (a code by e-mail)
+
+RESET_MINUTES = 30
+RESET_TRIES = 5  # (wrong codes typed before the code is no longer good)
+
+
+def _code_mac(uid, code):
+    return hmac.new(_secret(), f'reset:{int(uid)}:{code}'.encode(), hashlib.sha256).hexdigest()
+
+
+def start_reset(email, address):
+    """A new 8-digit code for the account of `email` (an older code is no longer good). Returns
+    (account, code) to be e-mailed, or (None, None) when there is no such account: the page is
+    told the same either way. Too many codes asked from one place or for one address: AccountError."""
+    email = str(email).strip().lower()
+    if not EMAIL_RE.match(email):
+        raise AccountError('Enter your e-mail address.')
+    if limited('reset', address, 5, 3600) or limited('reset-email', email, 3, 3600):
+        raise AccountError('Too many codes asked for. Wait an hour, then try again.')
+    u = db.one('SELECT * FROM users WHERE email = ?', (email,))
+    if not u or u['disabled'] or u['id'] == db.LOCAL_USER:
+        return None, None
+    code = f'{secrets.randbelow(10 ** 8):08d}'
+    db.run('INSERT OR REPLACE INTO password_resets (user_id, code, expires, tries) VALUES (?, ?, ?, 0)',
+           (u['id'], _code_mac(u['id'], code), int(time.time()) + RESET_MINUTES * 60))
+    return u, code
+
+
+def reset_email(u, code):
+    """The e-mail with the code: (subject, text)."""
+    site = os.environ.get('LB_PUBLIC_URL', '').strip().rstrip('/') or 'Lingua Books'
+    return ('Your code for a new password', '\n'.join([
+        f'Hello {u["name"]},',
+        '',
+        f'Someone (we hope you) asked for a new password for {u["email"]} on {site}.',
+        '',
+        f'Your code: {code}',
+        '',
+        f'It works for {RESET_MINUTES} minutes. Type it in the "Forgot password?" window, with your new password.',
+        '',
+        'If you did not ask for this, do nothing: your password stays the same.',
+        '',
+        '-- Lingua Books',
+    ]))
+
+
+def finish_reset(email, code, new, address):
+    """The code from the e-mail and a new password: the password is changed, the account logged
+    out everywhere (its version raised) and the code used up. Returns the account."""
+    email = str(email).strip().lower()
+    code = re.sub(r'\D', '', str(code))
+    if limited('reset-code', address, 20, 900):
+        raise AccountError('Too many tries. Wait 15 minutes, then try again.')
+    if len(str(new)) < 8:
+        raise AccountError('The new password needs at least 8 characters.')
+    wrong = 'This code is not right, or it is too old. Ask for a new code.'
+    u = db.one('SELECT * FROM users WHERE email = ?', (email,))
+    row = db.one('SELECT * FROM password_resets WHERE user_id = ?', (u['id'],)) if u else None
+    if not row or row['expires'] < time.time() or row['tries'] >= RESET_TRIES:
+        time.sleep(0.5)
+        raise AccountError(wrong)
+    if not hmac.compare_digest(row['code'], _code_mac(u['id'], code)):
+        db.run('UPDATE password_resets SET tries = tries + 1 WHERE user_id = ?', (u['id'],))
+        time.sleep(0.5)
+        raise AccountError(wrong)
+    if u['disabled']:
+        raise AccountError('This account is blocked. Ask the website’s admin.')
+    db.run('DELETE FROM password_resets WHERE user_id = ?', (u['id'],))
+    db.run('UPDATE users SET pw = ?, version = version + 1 WHERE id = ?', (hash_password(str(new)), u['id']))
+    seen(u['id'])
+    return user(u['id'])
+
+
 def user(uid):
     return db.one('SELECT * FROM users WHERE id = ?', (uid,))
 

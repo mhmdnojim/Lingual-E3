@@ -7,6 +7,7 @@ Accounts (accounts.py) and the library (library.py: books made from a text, a PD
     GET    /api/me                         {mode, user, disc}: who is logged in
     POST   /api/assistant-token             prepared tutor and short-lived ElevenLabs token (key stays server-side)
     POST   /api/signup  /api/login  /api/logout  /api/password
+    POST   /api/forgot {email}: a code by e-mail (mailer.py)   POST /api/reset {email, code, password}: logged in
     GET    /api/google/config   POST /api/google-login /api/google-link (Google Identity Services)
     GET    /api/books?scope=public|mine|local|all&q=…   lists of books
     GET    /api/books/<id>                 one book with its pages (to read it)
@@ -155,6 +156,7 @@ import ids
 import library
 import prepare
 import layout_ai
+import mailer
 import migration
 import ocr
 import office
@@ -806,7 +808,7 @@ class Handler(SimpleHTTPRequestHandler):
             return True
         if (path.startswith('/web/') or path in ('/', '/index.html', '/web')
                 or path in ('/api/version', '/api/me', '/api/login', '/api/signup', '/api/logout',
-                            '/api/password', '/api/redeem', '/api/google/config', '/api/google-login',
+                            '/api/password', '/api/forgot', '/api/reset', '/api/redeem', '/api/google/config', '/api/google-login',
                             '/api/google-link', '/api/admin/subscriptions',
                             '/api/tr-languages')  # (only the names of the languages)
                 or API_PLANS.match(path)  # (the plans are seen, and paid for, without one)
@@ -905,6 +907,18 @@ class Handler(SimpleHTTPRequestHandler):
                                      self.client_ip(), body.get('adminSetupCode', ''))
                 if MODE == 'public' and subscriptions.required() and not u['admin']:
                     plans.start_trial(u['id'])  # (the free trial of a new account, if there is one)
+            elif path == '/api/forgot':  # ("Forgot password?": a code by e-mail; the same answer for any address)
+                if not mailer.ready():
+                    return self.send_json({'ok': False, 'mail': False, 'error':
+                        'This website cannot send e-mails yet. Ask the website’s admin to set a new password for you.'}, 400)
+                found, code = accounts.start_reset(body.get('email', ''), self.client_ip())
+                if found:
+                    subject, text = accounts.reset_email(found, code)
+                    mailer.send_later(found['email'], subject, text,
+                                      on_error=lambda e: print(f'The code for a new password was not sent: {e}', flush=True))
+                return self.send_json({'ok': True, 'mail': True, 'minutes': accounts.RESET_MINUTES})
+            elif path == '/api/reset':
+                u = accounts.finish_reset(body.get('email', ''), body.get('code', ''), body.get('password', ''), self.client_ip())
             elif path == '/api/password':
                 if not self.user():
                     return self.need_account()
@@ -919,7 +933,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({'ok': True, 'user': accounts.public_user(u), 'linked': True},
                                   headers=[('Set-Cookie', clear_google_nonce)])
         device = ''
-        if MODE == 'public' and path in ('/api/login', '/api/signup', '/api/google-login'):
+        if MODE == 'public' and path in ('/api/login', '/api/signup', '/api/google-login', '/api/reset'):
             try:
                 device = devices.link(u, body.get('device'), self.headers.get('User-Agent', ''))
             except devices.DeviceError as e:
@@ -1169,7 +1183,7 @@ class Handler(SimpleHTTPRequestHandler):
                 body = self.read_body()
                 return None if body is None else self.send_json(services.save(body))
             if method == 'POST' and which:
-                return self.send_json(services.test(which))
+                return self.send_json(services.test(which, to=u['email']))
         except services.ServiceError as e:
             return self.send_json({'error': str(e)}, 400)
         return self.denied()
@@ -1585,6 +1599,8 @@ class Handler(SimpleHTTPRequestHandler):
                                    # (how long this device may stay offline, from now: step 7 keeps it)
                                    'offline': {'minutes': lease, 'until': now + lease * 60} if MODE == 'public' and user else None,
                                    'contact': os.environ.get('LB_CONTACT_EMAIL', ''),
+                                   # (can "Forgot password?" send a code by e-mail here)
+                                   'resetByMail': MODE == 'public' and mailer.ready(),
                                    'licenses': library.LICENSES, 'reasons': library.REPORT_REASONS,
                                    'limits': library.limits(user), 'subscription': subscription,
                                    'wordFiles': office.available(),  # (can a book be added from a Word file here)
@@ -1889,7 +1905,8 @@ class Handler(SimpleHTTPRequestHandler):
         path = urlsplit(self.path).path
         if not self.same_origin():
             return self.denied()
-        if path in ('/api/login', '/api/logout', '/api/signup', '/api/password', '/api/google-login', '/api/google-link'):
+        if path in ('/api/login', '/api/logout', '/api/signup', '/api/password', '/api/google-login', '/api/google-link',
+                    '/api/forgot', '/api/reset'):
             return self.post_account(path)
         if path == '/api/redeem':
             if not self.gate(path):

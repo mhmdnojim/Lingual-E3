@@ -1,5 +1,9 @@
 # Putting Lingua Books online (a public website)
 
+**Looking after the website, step by step (no programming):**
+[HOW-TO-RUN-THE-WEBSITE.md](HOW-TO-RUN-THE-WEBSITE.md): updates, backups, forgotten passwords,
+moving to a new server, the domain, and what to do when something is wrong.
+
 The website runs on a small server of your own. GitHub keeps the **code**; the server gets it
 from there. Accounts, books and MP3s live only on the server (back them up with `backup.sh`).
 The books of the American English File disc stay on your computer: the website never shows them.
@@ -232,8 +236,10 @@ the owner sees every account (role, plan, last seen, books) and opens one to:
 - give it plan days without a code (7, 30, 90, 365 or another number; all shared books or chosen
   ones; added after a plan of the same books that has not ended), or take a plan away;
 - **block** it (logged out at once, cannot log in) and unblock it;
-- set a **new password** when the user forgot theirs (the site sends no e-mails); the account is
-  logged out everywhere;
+- set a **new password** when the user forgot theirs; the account is logged out everywhere.
+  (People can do it themselves with **Forgot password?** when the website has an e-mail account to
+  send the code from: Admin → API → E-mail. The owner's own password, on the server:
+  `bash /opt/lingua-books/deploy/reset-password.sh`.)
 - **make it an admin** (a helper admin) or a user again — only the owner does this;
 - **delete** it, with its books, MP3s, new words and imports.
 

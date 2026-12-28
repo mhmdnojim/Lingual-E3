@@ -214,5 +214,6 @@ def delete(uid):
         plans.forget(c, uid)
         stats.forget(c, uid)
         devices.forget(c, uid)
+        c.execute('DELETE FROM password_resets WHERE user_id = ?', (uid,))
         c.execute('DELETE FROM users WHERE id = ?', (uid,))
     db.transaction(apply)

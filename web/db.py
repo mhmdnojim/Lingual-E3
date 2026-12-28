@@ -192,6 +192,12 @@ CREATE TABLE IF NOT EXISTS ai_amounts (     -- an amount of a paid AI service gi
   created INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ai_amounts_user ON ai_amounts(user_id, kind);
+CREATE TABLE IF NOT EXISTS password_resets (  -- the code of "Forgot password?", sent by e-mail (accounts.py)
+  user_id INTEGER PRIMARY KEY,
+  code TEXT NOT NULL,                      -- its HMAC, never the code itself
+  expires INTEGER NOT NULL,
+  tries INTEGER NOT NULL DEFAULT 0         -- wrong codes typed: at 5 the code is no longer good
+);
 """
 
 _lock = threading.RLock()
