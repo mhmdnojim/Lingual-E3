@@ -296,8 +296,9 @@ def _keys_path(bid):
 
 
 def _load(bid):
-    if bid in _live:
-        return json.loads(json.dumps(_live[bid]))
+    snapshot = _live.get(bid)
+    if snapshot is not None:
+        return json.loads(json.dumps(snapshot))
     for _ in range(5):
         try:
             with open(_state_path(bid), encoding='utf-8') as f:
@@ -399,9 +400,17 @@ def start(b, raw):
     choice = clean_choice(b, raw)
     p = plan(b)
     state = {'state': 'waiting', 'choice': choice, 'steps': _steps(b, choice, p), 'stage': 'Waiting to start…',
+             'version': _version(b), 'source': _language(b),
              'started': int(time.time()), 'error': ''}
     with _lock:
-        if b['id'] == _current:  # (being made with another choice: it stops, then starts again with this one)
+        bid = b['id']
+        previous = _next.get(bid) or _load(bid)
+        same = all(previous.get(k) == state[k] for k in ('choice', 'version', 'source'))
+        if same and previous.get('state') in ('working', 'waiting', 'stopped', 'error'):
+            state['steps'] = previous['steps']
+        if same and (bid in _queue or bid in _next or (bid == _current and bid not in _stop)):
+            pass  # Another tab already started this job.
+        elif b['id'] == _current:  # (being made with another choice: it stops, then starts again with this one)
             _stop.add(b['id'])
             _next[b['id']] = state
         else:
@@ -410,8 +419,6 @@ def start(b, raw):
                 _queue.append(b['id'])
             _save(b['id'], state)
         _wake()
-    if b['id'] in _next:
-        return {**status(b), **state}
     return status(b)
 
 
@@ -467,9 +474,15 @@ def forget(b):
 
 
 def status(b):
-    state = _load(b['id'])
+    bid = b['id']
     with _lock:
-        running = b['id'] == _current or b['id'] in _queue
+        state = dict(_next[bid]) if bid in _next else _load(bid)
+        running = bid == _current or bid in _queue
+        if bid in _queue:
+            ahead = _queue.index(bid) + int(_current is not None)
+            state.update(state='waiting', ahead=ahead, stage=(
+                f'Waiting for {ahead} other book{"s" if ahead != 1 else ""}. This book will continue automatically.'
+                if ahead else 'Checking saved translations and sounds…'))
     if state.get('state') in ('working', 'waiting') and not running:
         state.update(state='stopped', stage='Stopped (the server was restarted). Press Start to go on.')
     p = plan(b)
@@ -492,7 +505,7 @@ def resume():
     for bid in names:
         if _load(bid).get('state') in ('working', 'waiting') and library.get(bid):
             with _lock:
-                if bid not in _queue:
+                if bid != _current and bid not in _queue:
                     _queue.append(bid)
     with _lock:
         _wake()
@@ -506,11 +519,12 @@ def _wake():
 
 
 def _work():
-    global _current
+    global _current, _worker
     while True:
         with _lock:
             if not _queue:
                 _current = None
+                _worker = None  # A new start can arrive before this thread exits.
                 return
             _current = _queue.pop(0)
         bid = _current
@@ -542,8 +556,11 @@ def _run(b, state):
     bid = b['id']
     p = plan(b)
     choice = state['choice']
-    state['steps'] = _steps(b, choice, p)  # (counted again: what was made before is found at once)
-    state.update(state='working', error='', stage='Starting…')
+    version = _version(b)
+    fresh = _steps(b, choice, p)
+    if state.get('version') != version or state.get('source') != _language(b):
+        state['steps'] = [dict(step) for step in fresh]
+    state.update(state='working', version=version, source=_language(b), error='', stage='Checking saved work…')
     _save(bid, state)
     last = [0.0]
 
@@ -555,14 +572,25 @@ def _run(b, state):
             _save(bid, state)
 
     try:
-        for step in state['steps']:
+        for index, step in enumerate(fresh):
             kind, _, what = step['key'].partition(':')
+            saved = state['steps'][index]
+            if kind == 'tr' and saved['done'] == step['total'] and not saved['failed']:
+                continue
+            # Count from actual cache entries, keeping the last checkpoint visible
+            # during the scan. Never add cached results to the old counter.
+            def recount(force=False):
+                if step['done'] >= saved['done'] or step['failed']:
+                    state['steps'][index] = step
+                progress(force)
+
             if kind == 'tr':
-                _translations(b, p, what, choice, step, state, progress)
+                _translations(b, p, what, choice, step, state, recount)
             elif kind == 'voice':
-                _voices(b, p, step['voices'], choice, step, state, progress)
+                _voices(b, p, step['voices'], choice, step, state, recount)
             elif kind == 'trvoice':
-                _translation_voices(b, p, what, step, state, progress)
+                _translation_voices(b, p, what, step, state, recount)
+            state['steps'][index] = step
             progress(True)
     except _Stopped:
         state.update(state='stopped', stage='Stopped. Press Start to go on where it stopped.')
@@ -688,7 +716,8 @@ def _make_sounds(bid, items, step, state, progress, label):
             step['done'] += 1
         else:
             todo.append(item)
-    progress()
+    state['stage'] = f'{label}: {step["done"]:,} ready, {len(todo):,} left to generate.'
+    progress(True)
     errors_in_row = 0
     at_once, gap = SAY_AT_ONCE, 0.0  # (one at a time, with a pause, once Microsoft said "too many")
     waits, made_since_wait = 0, 0

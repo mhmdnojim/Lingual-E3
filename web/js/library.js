@@ -1911,10 +1911,12 @@ export class Library {
       const voices = online(list, lang);
       const selects = Array.from({ length: s.maxVoices || 3 }, (_, i) => {
         const select = el('select', { class: 'select', dataset: { prepVoice: `${lang}${i}` }, 'aria-label': `${name} voice ${i + 1}` },
-          i ? el('option', { value: '' }, '— none —') : null,
+          i || (s.choice && !chosen.voices?.[lang]?.length) ? el('option', { value: '' }, '— none —') : null,
           ...voices.map((v) => el('option', { value: v.id }, `${v.name} · ${v.locale}${v.gender ? ` · ${v.gender}` : ''}`)));
-        select.value = chosen.voices?.[lang]?.[i] || (i ? '' : (lang === 'zh' ? 'zh-CN-XiaoxiaoNeural' : 'en-US-AriaNeural'));
-        if (!i && !select.value && voices[0]) select.value = voices[0].id;
+        const id = chosen.voices?.[lang]?.[i] || '';
+        if (s.choice && id && !voices.some((v) => v.id === id)) select.add(new Option(id, id));
+        select.value = id;
+        if (!s.choice && !i && !select.value && voices[0]) select.value = voices[0].id;
         return select;
       });
       return { lang, selects, node: el('div', { class: 'prep-voice-row' }, el('b', {}, name),
@@ -1960,16 +1962,17 @@ export class Library {
       start.hidden = running();
       stopBtn.hidden = !running();
       start.textContent = s.state === 'stopped' ? 'Go on' : s.state === 'done' ? 'Start again (only what is missing)' : 'Start';
-      remove.hidden = !s.kept?.files;
+      remove.hidden = running() || !s.kept?.files;
       kept.textContent = s.kept?.files ? `On the server now: ${n(s.kept.files)} sounds of this book (${s.kept.mb} MB).` : '';
       say.textContent = s.error ? `${s.stage || ''} ${s.error}` : s.stage || 'Choose what to get ready, then press Start.';
       say.classList.toggle('form-msg', !!s.error);
       bars.replaceChildren(...(s.steps || []).map((st) => {
-        const pct = st.total ? Math.min(100, Math.round((st.done / st.total) * 100)) : 100;
+        const pending = running() && !st.done && !st.failed && st.total && s.kept?.files;
+        const pct = st.total ? Math.min(100, Math.floor((st.done / st.total) * 100)) : 100;
         return el('div', { class: 'prep-step', dataset: { step: st.key } },
           el('div', { class: 'prep-step-head' }, el('span', {}, st.name),
-            el('span', { class: 'hint' }, `${n(st.done)} of ${n(st.total)}${st.failed ? ` · ${n(st.failed)} not made` : ''}`)),
-          el('div', { class: 'rec-progress' }, el('div', { style: `width:${pct}%` })),
+            el('span', { class: 'hint' }, pending ? 'Awaiting saved count' : `${n(st.done)} of ${n(st.total)}${st.failed ? ` · ${n(st.failed)} not made` : ''}`)),
+          pending ? null : el('div', { class: 'rec-progress' }, el('div', { style: `width:${pct}%` })),
           st.message && st.failed ? el('small', { class: 'hint' }, st.message) : null);
       }));
     };
@@ -1979,7 +1982,16 @@ export class Library {
       if (!running()) return;
       timer = setTimeout(async () => {
         if (!box.isConnected) return; // (the window was closed: it goes on, on the server)
-        try { s = await api('GET', url); draw(); } catch { /* (asked again) */ }
+        const before = s;
+        try {
+          const latest = await api('GET', url);
+          if (s !== before) return;
+          s = latest;
+          draw();
+        } catch {
+          if (s !== before) return;
+          say.textContent = 'Reconnecting to the server… Showing the last known progress.';
+        }
         watch();
       }, 2000);
     };
@@ -1987,7 +1999,7 @@ export class Library {
       start.disabled = true;
       try { s = await api('POST', url, choice()); draw(); watch(); } catch (err) { say.textContent = err.message; say.classList.add('form-msg'); } finally { start.disabled = false; }
     });
-    stopBtn.addEventListener('click', async () => { try { s = await api('POST', `${url}/stop`); draw(); } catch (err) { toast(err.message); } });
+    stopBtn.addEventListener('click', async () => { try { s = await api('POST', `${url}/stop`); draw(); watch(); } catch (err) { toast(err.message); } });
     remove.addEventListener('click', async () => {
       if (!confirm(`Remove the ${n(s.kept.files)} sounds of “${book.title}” from the server? Its translations stay.`)) return;
       try { s = await api('DELETE', url); draw(); toast('The voices of this book were removed from the server.'); } catch (err) { toast(err.message); }

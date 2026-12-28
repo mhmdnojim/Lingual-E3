@@ -154,6 +154,43 @@ class Base(unittest.TestCase):
 
 
 class Job(Base):
+    def test_resume_one_missing_sound_after_restart(self):
+        choice = {'langs': ['fr'], 'voices': {'en': ['en-US-AriaNeural']}}
+        prepare.start(self.book, choice)
+        self.finish()
+        self.idle()
+        state = prepare._load(BOOK)
+        state['state'] = 'working'
+        state['steps'][1]['done'] -= 1
+        key = tts.say_todo([{'lang': 'en', 'text': 'B: Hello teacher!'}], choice['voices'])[1]
+        Path(tts.say_path(key, True)).unlink()
+        prepare._save(BOOK, state, live=False)
+        self.made.clear()
+        with mock.patch.object(prepare, '_wake'), mock.patch.object(prepare, '_current', 'other'):
+            prepare.resume()
+            queued = prepare.start(self.book, choice)
+            self.assertEqual(queued['ahead'], 1)
+            self.assertEqual(queued['steps'], state['steps'])
+            self.assertEqual(prepare._queue.count(BOOK), 1)
+        with mock.patch.object(prepare, '_translations', side_effect=AssertionError('restarted translations')):
+            prepare.resume()
+            result = self.finish()
+        self.assertEqual(self.made, [('B: Hello teacher!', 'en-US-AriaNeural')])
+        for step in result['steps']:
+            self.assertEqual(step['done'], step['total'])
+
+    def test_second_tab_does_not_interrupt_active_job(self):
+        choice = {'langs': ['fr']}
+        with mock.patch.object(prepare, '_wake'):
+            prepare.start(self.book, choice)
+            prepare._queue.remove(BOOK)
+            with mock.patch.object(prepare, '_current', BOOK):
+                prepare.start(self.book, choice)
+                self.assertNotIn(BOOK, prepare._stop)
+                self.assertNotIn(BOOK, prepare._next)
+        prepare.resume()
+        self.finish()
+
     def test_everything_made_and_kept(self):
         choice = {'langs': ['fr', 'ar', 'en', 'xx'], 'voices': {'en': ['en-US-AriaNeural', 'en-GB-SoniaNeural', 'zh-CN-XiaoxiaoNeural'],
                                                                 'zh': ['zh-CN-YunxiNeural']}, 'sentences': True, 'words': True}
