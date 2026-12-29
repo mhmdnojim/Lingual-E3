@@ -788,7 +788,7 @@ const correctionTabs = {
   read: ['Read', ['read-page', 'ocr', 'vocabulary'], 'Use Vocabulary grid for numbered lists. Draw around the words only, leaving out the heading and border.'],
   order: ['Order', ['up', 'down', 'move-click', 'order-areas', 'move-checked'], 'Select a reference sentence, choose Order by reference, then click sentences in order.'],
   merge: ['Merge & split', ['mergePrev', 'mergeNext', 'split', 'split-lines', 'merge-checked', 'merge-selected'], 'Tick sentences to merge in page order, or use Merge in order to choose the sequence.'],
-  audio: ['Audio', ['buttons'], 'Add, move or remove playback buttons on this page.'],
+  audio: ['Audio', ['buttons'], 'Add a play button, then choose its recording.'],
   pictures: ['Pictures', ['picture'], 'Draw around a picture, then choose its replacement.'],
   text: ['Text', ['edit', 'paragraph', 'mark', 'add', 'delete', 'delete-checked'], 'Double-click a sentence to edit it. Drag its frame handles to adjust the text area.'],
 };
@@ -888,17 +888,25 @@ export class TextEditor {
     }
     this.commitText();
     this.pendingTool = null;
+    const audio = key === 'audio' || this.toolGroup === 'audio';
+    this.toolGroup = key;
+    store.set('editToolGroup', key); // (correction mode opens on it the next time)
     if (this.playButtons || this.moveByClick || this.marking || this.boxing || this.editingText) {
       this.editingText = false;
       this.playButtons?.stop();
       this.playButtons = this.moveByClick = null;
       this.cancelMarking();
       this.render();
-    }
-    this.toolGroup = key;
-    store.set('editToolGroup', key); // (correction mode opens on it the next time)
+    } else if (audio) this.render(); // (the Audio tab: its recordings in place of the sentences)
     this.showTools();
     if (this.sel) this.showSelection(false, false);
+  }
+
+  /** The Audio tab is the play buttons tool (js/playbuttons.js): on while it is open, off in the other tabs. */
+  syncAudio() {
+    const want = this.active && this.toolGroup === 'audio' && !!(this.app.book?.library && this.app.book?.canEdit);
+    if (want && !this.playButtons) this.playButtons = new PlayButtons(this);
+    else if (!want && this.playButtons) { this.playButtons.stop(); this.playButtons = null; }
   }
 
   showTools() {
@@ -1030,10 +1038,7 @@ export class TextEditor {
 
   /** Esc: cancel what is in progress. Returns true if something was cancelled. */
   escape() {
-    if (this.playButtons) { // (putting a button: not any more; else the tool stops)
-      if (!this.playButtons.escape()) { this.playButtons.stop(); this.playButtons = null; this.render(); }
-      return true;
-    }
+    if (this.playButtons?.escape()) return true; // (a new play button waiting for its recording: taken away)
     if (this.mergeSequence) { this.mergeSequence = null; this.render(); toast('Merge sequence canceled.'); return true; }
     if (this.moveByClick) { this.moveByClick = null; this.render(); toast('Move sequence ended. Use Undo to reverse the moves.'); return true; }
     if (this.pageRead) { this.cancelPageRead(); return true; }
@@ -2194,14 +2199,9 @@ export class TextEditor {
         this.drawBox(op, 'Drag a box around existing sentence entries to select them. This does not read text. To recognize missing words, use “Re-read text by area.” Esc cancels.',
           (view, rect) => { if (view) this.checkArea(view, rect); });
         return true;
-      case 'buttons': // the page's play buttons moved, taken away, put by hand (js/playbuttons.js)
+      case 'buttons': // the page's play buttons moved, taken away, put by hand: the Audio tab (js/playbuttons.js)
         this.commitText();
-        if (this.playButtons) { this.playButtons.stop(); this.playButtons = null; } else {
-          this.cancelMarking();
-          this.stopOrdering();
-          this.playButtons = new PlayButtons(this);
-        }
-        this.render();
+        if (this.toolGroup !== 'audio') this.switchTools('audio'); else this.render();
         return true;
       case 'picture': // a picture of the page replaced (js/pictures.js): its box first
         this.commitText();
@@ -2430,6 +2430,7 @@ export class TextEditor {
     if (!this.active) return;
     const shown = this.box.querySelector('.ocr-preview');
     if (this.ocrPreview && shown?.preview === this.ocrPreview) this.ocrPreview.restore = this.reviewState(shown); // (drawn again: as it was)
+    this.syncAudio();
     this.playButtons?.attach(); // (the page turned: its buttons too)
     this.playButtons?.draw(); // (under the tools at the top: always in sight)
     const out = this.ordering ? [this.renderOrdering()] : this.readingAreas ? [this.renderReadingAreas()] : [el('p', { class: `edit-hint${this.boxing || this.marking || this.moveByClick || this.mergeSequence ? ' now' : ''}` }, this.mergeSequence
@@ -2569,8 +2570,8 @@ export class TextEditor {
     const picture = $('#edit-bulk [data-op="picture"]'); // (pictures: of the library's books, by their owner)
     picture.hidden = !(this.app.book?.library && this.app.book?.canEdit);
     picture.setAttribute('aria-pressed', String(this.boxing?.op === 'picture'));
-    const buttons = $('#edit-bulk [data-op="buttons"]'); // (play buttons: of the library's books, by their owner)
-    buttons.hidden = picture.hidden;
+    const buttons = $('#edit-bulk [data-op="buttons"]'); // (play buttons: the Audio tab itself, no button to press)
+    buttons.hidden = true;
     this.showTools();
     buttons.setAttribute('aria-pressed', String(!!this.playButtons));
     $('#edit-bulk [data-op="order-areas"]').setAttribute('aria-pressed', String(!!this.ordering));

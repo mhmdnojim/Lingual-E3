@@ -344,14 +344,32 @@ body.editing .hs-editing .hotspots { display: block; }
 /* Under the tools at the top of the Text panel (sticky with them): Add a play button…, Done, what to do. */
 .pb-bar { flex-basis: 100%; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .pb-bar .form-buttons { justify-content: flex-start; flex-wrap: wrap; gap: 4px; margin: 0; }
-.pb-bar .pb-add[aria-pressed="true"] { background: rgba(37, 99, 235, .14); border-color: #2563eb; }
+.pb-bar .pb-add[aria-pressed="true"] { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
 .pb-bar .hint, .pb-bar .edit-hint { margin: 6px 0 0; font-size: 12.5px; line-height: 1.45; }
 .pb-chooser { display: grid; gap: 6px; margin-top: 6px; }
-.pb-list { max-height: 28vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px; display: grid; gap: 2px; }
-.pb-item { text-align: left; padding: 6px 8px; border-radius: 6px; background: none; border: 0; cursor: pointer; color: inherit; font: inherit; }
+.pb-list { max-height: 28vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px; display: grid; align-content: start; gap: 2px; }
+.pb-item { display: flex; align-items: center; gap: 8px; text-align: left; padding: 6px 8px; border-radius: 6px; background: none; border: 0; cursor: pointer; color: inherit; font: inherit; }
 .pb-item:hover, .pb-item:focus-visible { background: var(--surface-3); }
 .pb-item small { color: var(--muted); }
 .pb-item.unplaced small { color: var(--accent); }
+.pb-kind { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--hs-audio); color: #fff; }
+.pb-kind .i { width: 14px; height: 14px; }
+.pb-names { min-width: 0; overflow-wrap: anywhere; }
+/* Correction mode → Audio: the book's recordings in place of the sentences (js/playbuttons.js). */
+body.pb-on .tab-body[data-tab="text"] :is(#text-view, .panel-foot), body.pb-on #edit-sel { display: none; }
+body.pb-on #edit-actions { max-height: none; overflow: visible; } /* (the list: as tall as the panel lets it be, by js) */
+/* A new play button waiting for its recording: dashed, with a "?"; drag it, double-click it. */
+.pb-pending-layer { z-index: 4; }
+.hs.hs-pending { background: color-mix(in srgb, var(--hs-audio) 55%, #fff); border-style: dashed; cursor: grab; touch-action: none; animation: pb-wait 1.6s ease-in-out infinite; }
+.hs.hs-pending.dragging { cursor: grabbing; animation: none; }
+.hs-pending .hs-q { font-size: 13px; font-weight: 800; }
+@keyframes pb-wait { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--hs-audio) 30%, transparent), 0 2px 6px rgba(0,0,0,.28); } }
+@media (prefers-reduced-motion: reduce) { .hs.hs-pending { animation: none; } }
+.dialog-body:has(.pb-dialog) { display: block; }
+.pb-dialog { padding: 14px 18px 16px; width: min(460px, 92vw); display: grid; gap: 8px; }
+.pb-dialog .hint { margin: 0; }
+.pb-dialog .pb-list { max-height: min(50vh, 420px); }
+.pb-dialog .form-buttons { justify-content: flex-start; margin: 0; }
 
 .reading-pill {
   position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);

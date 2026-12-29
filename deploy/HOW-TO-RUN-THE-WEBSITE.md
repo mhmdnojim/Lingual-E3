@@ -154,7 +154,9 @@ After a PDF or photos are uploaded, the book is made in steps, in one window:
      button goes beside the word's own entry.
 
    Recordings not found on any page are named under the buttons. Put them by hand (correction mode →
-   Play buttons), or fix the page's text and press **Put their buttons on the pages again**.
+   **Audio** tab: **Add a play button** puts a new button in the middle of the page; click its recording in
+   the list, or double-click the button to choose one or upload a file; drag it where it goes), or fix
+   the page's text and press **Put their buttons on the pages again**.
 
 - A click outside the window does not close it. If you close it with ×, the book goes on being built
   on the server. **My books** shows how far it is.

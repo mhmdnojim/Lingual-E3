@@ -65,23 +65,29 @@ try {
   await page.click('#md-close');
   await page.waitForFunction(() => document.querySelectorAll('.page .hs-audio').length === 2, { timeout: 10000 });
 
-  // Correction mode → Play buttons.
+  // Correction mode → Audio: the tab is the tool (no button to press); the recordings in place of the sentences.
   const now = async () => (await api('GET', `/api/books/${book.id}`)).data.pages[0].a;
   const middle = (i) => page.$$eval('.page .hs-audio', (b, k) => { const r = b[k].getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }, i);
+  const titles = () => page.$$eval('#pb-bar .pb-item', (b) => b.map((x) => x.querySelector('b').textContent));
   await page.click('.panel [role=tab][data-tab="text"]');
   await page.click('#edit-text');
   await page.click('#edit-tab-audio');
-  await page.waitForFunction(() => !document.querySelector('#edit-bulk [data-op="buttons"]').hidden, { timeout: 5000 });
-  await page.click('#edit-bulk [data-op="buttons"]');
   await page.waitForFunction(() => document.querySelectorAll('.page .hs-audio .hs-x').length === 2, { timeout: 5000 });
-  // Its buttons right under the tools at the top of the panel: in sight also when the sentences are scrolled.
-  const inSight = () => page.evaluate(() => {
-    document.querySelector('.tab-body[data-tab="text"]').scrollTop = 1e6;
-    const add = [...document.querySelectorAll('#edit-actions #pb-bar button')].find((b) => b.textContent === 'Add a play button…');
-    const r = add?.getBoundingClientRect(), panel = document.querySelector('.tab-body[data-tab="text"]').getBoundingClientRect();
+  assert.equal(await page.$eval('#edit-bulk [data-op="buttons"]', (b) => b.hidden), true, 'no Play buttons button to press');
+  assert.equal(await page.$eval('#text-view', (e) => getComputedStyle(e).display), 'none', 'no sentences in the Audio tab');
+  await page.waitForFunction(() => document.querySelectorAll('#pb-bar .pb-item').length === 3, { timeout: 5000 });
+  assert.deepEqual(await titles(), ['Track 9.99', 'Track 1.26', 'Track 1.27'], 'the recordings, those on no page first');
+  const add = '#pb-bar [data-role=pb-add]';
+  const inSight = () => page.evaluate((sel) => {
+    const r = document.querySelector(sel)?.getBoundingClientRect(), panel = document.querySelector('.tab-body[data-tab="text"]').getBoundingClientRect();
     return !!r && r.top >= panel.top && r.bottom <= panel.bottom;
-  });
-  assert.ok(await inSight(), 'Add a play button… in sight');
+  }, add);
+  assert.ok(await inSight(), 'Add a play button in sight');
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/audio-tab.png' });
+  // Upload from this device: the files of the device are asked for.
+  const [chooser] = await Promise.all([page.waitForFileChooser({ timeout: 3000 }), page.click('#pb-bar [data-role=pb-upload]')]);
+  assert.ok(chooser.isMultiple());
+  await chooser.cancel();
   // Moved (dragged off the number it covers): kept there, as put by hand.
   const before = (await now()).find((a) => a.title === 'Track 1.26');
   let m = await middle(0);
@@ -97,26 +103,58 @@ try {
   await page.evaluate(() => [...document.querySelectorAll('.page .hs-audio')].find((b) => b.title === 'Track 1.27').querySelector('.hs-x').click());
   await page.waitForFunction(() => document.querySelectorAll('.page .hs-audio').length === 1, { timeout: 5000 });
   assert.deepEqual((await now()).map((a) => a.title), ['Track 1.26']);
-  // Put by hand: a recording on no page, chosen, then where the page is clicked.
-  await page.evaluate(() => [...document.querySelectorAll('#pb-bar button')].find((b) => b.textContent === 'Add a play button…').click());
-  await page.waitForFunction(() => document.querySelectorAll('.pb-item').length === 3, { timeout: 5000 });
-  assert.deepEqual(await page.$$eval('.pb-item', (b) => b.map((x) => x.querySelector('b').textContent)), ['Track 1.27', 'Track 9.99', 'Track 1.26'], 'those on no page first');
-  await page.type('.pb-chooser input[type=search]', '9.99');
-  await page.waitForFunction(() => document.querySelectorAll('.pb-item').length === 1, { timeout: 5000 });
-  await page.click('.pb-item');
-  await page.waitForFunction(() => /Click on the page where the button of “Track 9\.99” goes/.test(document.querySelector('#pb-bar')?.textContent || ''), { timeout: 5000 });
-  const spotAt = await page.evaluate(() => { const v = window.aef.views[0], r = v.el.getBoundingClientRect(); return { x: r.x + r.width * 0.5, y: r.y + r.height * 0.6, W: v.W, H: v.H }; });
-  await page.mouse.click(spotAt.x, spotAt.y);
-  await page.waitForFunction(() => document.querySelectorAll('.page .hs-audio').length === 2, { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector('#pb-bar .pb-item b')?.textContent === 'Track 1.27', { timeout: 5000 });
+  assert.deepEqual(await titles(), ['Track 1.27', 'Track 9.99', 'Track 1.26'], 'taken away: on no page again');
+  // Add a play button: a new button (waiting) in the middle of the page in sight; dragged; then its recording from the list.
+  await page.click(add);
+  await page.waitForSelector('.page .hs-pending');
+  const look = await page.evaluate(() => {
+    const v = window.aef.views[0], r = v.el.getBoundingClientRect(), b = document.querySelector('.hs-pending').getBoundingClientRect();
+    const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, innerHeight);
+    return { bx: b.x + b.width / 2, by: b.y + b.height / 2, mx: (r.left + Math.min(r.right, innerWidth)) / 2, my: (top + bottom) / 2, W: v.W, H: v.H, r: { x: r.x, y: r.y, w: r.width, h: r.height } };
+  });
+  assert.ok(Math.abs(look.bx - look.mx) < 30 && Math.abs(look.by - look.my) < 40, `in the middle of the page in sight: ${JSON.stringify(look)}`);
+  assert.match(await page.$eval('#pb-bar .pb-status', (e) => e.textContent), /Choose its recording in the list below, or double-click the button/);
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/audio-pending.png' });
+  const spotAt = { x: look.r.x + look.r.w * 0.5, y: look.r.y + look.r.h * 0.6 };
+  await page.mouse.move(look.bx, look.by);
+  await page.mouse.down();
+  await page.mouse.move(spotAt.x, spotAt.y, { steps: 8 });
+  await page.mouse.up();
+  await page.type('#pb-bar .pb-chooser input[type=search]', '9.99');
+  await page.waitForFunction(() => document.querySelectorAll('#pb-bar .pb-item').length === 1, { timeout: 5000 });
+  await page.click('#pb-bar .pb-item');
+  await page.waitForFunction(() => document.querySelectorAll('.page .hs-audio:not(.hs-pending)').length === 2 && !document.querySelector('.hs-pending'), { timeout: 5000 });
   const put = (await now()).find((a) => a.title === 'Track 9.99');
-  assert.ok(put.manual && Math.abs(put.x - spotAt.W * 0.5) < 20 && Math.abs(put.y - spotAt.H * 0.6) < 40, `put where clicked: ${JSON.stringify(put)}`);
+  assert.ok(put.manual && Math.abs(put.x - look.W * 0.5) < 20 && Math.abs(put.y - look.H * 0.6) < 40, `put where it was dragged: ${JSON.stringify(put)}`);
   assert.equal((await api('GET', `/api/books/${book.id}/tracks`)).data.unplaced.join(), 'AEF_SB_1.27.mp3');
   // Placed again (as after adding more files): what was changed by hand stays.
   await api('POST', `/api/books/${book.id}/tracks/place`);
   assert.deepEqual((await now()).map((a) => [a.title, a.x, a.y]).sort(), [['Track 1.26', after.x, after.y], ['Track 9.99', put.x, put.y]]);
-  // Done: they play again (no × any more).
-  await page.evaluate(() => [...document.querySelectorAll('#pb-bar button')].find((b) => b.textContent === 'Done with play buttons').click());
-  await page.waitForFunction(() => !document.querySelector('.page .hs-x') && document.querySelector('#pb-bar').hidden, { timeout: 5000 });
+  // A new button, a double click on it: the panel to choose its recording (or a file from this device).
+  await page.evaluate(() => { document.querySelector('#pb-bar .pb-chooser input[type=search]').value = ''; document.querySelector('#pb-bar .pb-chooser input[type=search]').dispatchEvent(new Event('input')); });
+  await page.click(add);
+  await page.waitForSelector('.page .hs-pending');
+  const p2 = await page.$eval('.hs-pending', (b) => { const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+  await page.mouse.click(p2.x, p2.y);
+  await page.mouse.click(p2.x, p2.y); // (a double click)
+  await page.waitForSelector('.pb-dialog .pb-item');
+  assert.ok(await page.$('.pb-dialog [data-role=pb-upload-one]'), 'or a file from this device');
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/audio-choose.png' });
+  await page.evaluate(() => [...document.querySelectorAll('.pb-dialog .pb-item')].find((b) => b.querySelector('b').textContent === 'Track 1.27').click());
+  await page.waitForFunction(() => document.querySelectorAll('.page .hs-audio:not(.hs-pending)').length === 3 && !document.querySelector('.hs-pending') && !document.querySelector('#media-dialog[open]'), { timeout: 5000 });
+  assert.ok((await now()).some((a) => a.title === 'Track 1.27' && a.manual));
+  await page.evaluate(() => [...document.querySelectorAll('.page .hs-audio')].find((b) => b.title === 'Track 1.27').querySelector('.hs-x').click());
+  await page.waitForFunction(() => document.querySelectorAll('.page .hs-audio').length === 2, { timeout: 5000 });
+  // Esc: a new button waiting is taken away; the tool stays on.
+  await page.click(add);
+  await page.waitForSelector('.page .hs-pending');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.hs-pending') && document.querySelectorAll('.page .hs-x').length === 2, { timeout: 5000 });
+  // Another tab: the buttons play again (no × any more), the sentences are back.
+  await page.click('#edit-tab-text');
+  await page.waitForFunction(() => !document.querySelector('.page .hs-x') && document.querySelector('#pb-bar').hidden
+    && getComputedStyle(document.querySelector('#text-view')).display !== 'none', { timeout: 5000 });
   await page.click('#edit-done');
 
   // All taken out: no buttons.

@@ -60,7 +60,7 @@ CODE_FILES = [
     ('web/js/designs.js', 'The designs of a book\'s pages: the areas the app reads on them as frames on the pages of the sample, and the editor of them.'),
     ('web/js/pictures.js', 'Replacing a picture on a page (correction mode): a picture of one\'s own or made by AI, taken back.'),
     ('web/js/words.js', 'New words: collecting words, clauses and sentences in categories, the marks on the page, the flashcards.'),
-    ('web/js/playbuttons.js', 'Correction mode → Play buttons: a book’s audio and video buttons moved, taken away, put by hand.'),
+    ('web/js/playbuttons.js', 'Correction mode → Audio: a book’s audio and video buttons moved, taken away, added (a new one waits in the middle of the page for its recording).'),
     ('web/js/transcription.js', 'The Transcribe button of a recording without a script; the Speech recognition window (ElevenLabs or this computer, any file transcribed).'),
     ('web/js/offline-audio.js', 'The browser store (IndexedDB) of the offline voice files.'),
     ('web/js/voice-options.js', 'Windows voices and online Natural voices kept apart; the server voice that matches a browser voice.'),
