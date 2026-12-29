@@ -17,6 +17,7 @@
 import { $, el, icon, store, toast } from './util.js';
 import { openDialog } from './media.js';
 import { speech } from './speech.js';
+import { bookCards } from './book-cards.js';
 
 const MODES = ['word', 'clause', 'sentence'];
 const NAMES = { word: ['word', 'words', 'Words'], clause: ['clause', 'clauses', 'Clauses'], sentence: ['sentence', 'sentences', 'Sentences'] };
@@ -330,6 +331,16 @@ export class Words {
     this.app.reader.stop();
     const tr = this.app.translator;
     const body = el('div', { class: 'cards-setup' });
+    let scan;
+    const build = el('button', { type: 'button', class: 'btn bc-build', dataset: { role: 'build-cards' },
+      onclick: () => {
+        if (this.app.me?.mode === 'public' && !this.app.me.user) {
+          this.app.library.accountDialog('login', 'Log in to build lesson flashcards.');
+          return;
+        }
+        scan = new AbortController();
+        bookCards(this, book, body, show, scan.signal);
+      } }, 'Build from book', el('small', {}, 'Vocabulary and sentences for each unit and lesson'));
     const render = () => {
       const ranges = this.ranges(book), chosen = this.cardsFor(book, ranges);
       const front = store.get('cards.front', 'en');
@@ -337,6 +348,7 @@ export class Words {
         html: `${icon('cards')}Start (${chosen.length} card${chosen.length === 1 ? '' : 's'})` });
       start.addEventListener('click', () => this.practice(chosen, { back: show, book }));
       body.replaceChildren(...[
+        build,
         this.filterLists(book, ranges, render),
         el('p', { class: 'sub-head' }, 'Show first'),
         el('div', { class: 'seg', role: 'radiogroup' }, ...[['en', tr.fromName], ['tr', tr.lang ? tr.name || 'Translation' : 'Translation']].map(([v, label]) => {
@@ -360,10 +372,10 @@ export class Words {
       ].filter(Boolean));
     };
     // One dialog: the list of cards, or practicing (keys: Space, ← →, 1, 2, E), until it is closed.
-    const show = () => { this.cardKeys = null; render(); $('#md-body').replaceChildren(body); }; // (also back from practicing)
+    const show = () => { scan?.abort(); this.cardKeys = null; render(); $('#md-body').replaceChildren(body); }; // (also back from practicing)
     const dialog = $('#media-dialog'), keys = (e) => this.cardKeys?.(e);
     render();
-    openDialog('Flashcards', body, () => { dialog.removeEventListener('keydown', keys); this.cardKeys = null; speech.stop(); });
+    openDialog('Flashcards', body, () => { scan?.abort(); dialog.removeEventListener('keydown', keys); this.cardKeys = null; speech.stop(); });
     dialog.addEventListener('keydown', keys);
   }
 
@@ -387,16 +399,16 @@ export class Words {
    * Above the card: the three filters (a choice there starts again with the cards it gives), and
    * showing or hiding the example sentence on the back (E).
    */
-  practice(cards, { back, book }) {
+  practice(cards, { back, book, session = null }) {
     const t = this.app.translator, dir = t.rtl ? 'rtl' : 'ltr';
-    const reverse = store.get('cards.front', 'en') === 'tr' && !!t.lang;
-    const deck = shuffle([...cards]).sort((a, b) => (a.box || 0) - (b.box || 0)); // ("Again" puts a card in once more)
+    const reverse = !session && store.get('cards.front', 'en') === 'tr' && !!t.lang;
+    const deck = session ? [...cards] : shuffle([...cards]).sort((a, b) => (a.box || 0) - (b.box || 0)); // ("Again" puts a card in once more)
     const firstTime = new Map(); // card id -> known the first time it was answered
     let at = 0, flipped = false, shown = null;
     const body = el('div', { class: 'cards-practice' });
     // The filters: another choice, another round with its cards.
-    const ranges = this.ranges(book);
-    const filters = this.filterLists(book, ranges, () => { speech.stop(); this.practice(this.cardsFor(book, ranges), { back, book }); }, true);
+    const ranges = session ? [] : this.ranges(book);
+    const filters = session ? el('strong', {}, session.title) : this.filterLists(book, ranges, () => { speech.stop(); this.practice(this.cardsFor(book, ranges), { back, book }); }, true);
     // The example sentence (with its translation) on the back of the cards: shown or not.
     let example = store.get('cards.example', true);
     const exampleBtn = el('button', { class: 'icon-btn small', type: 'button', 'aria-label': 'The example sentence on the back', dataset: { role: 'cards-example' }, html: icon('text') });
@@ -408,10 +420,17 @@ export class Words {
     const toggleExample = () => { example = !example; store.set('cards.example', example); showExample(); };
     exampleBtn.addEventListener('click', toggleExample);
     showExample();
-    const say = (text) => { if (store.get('cards.say', true)) speech.speak(text); };
+    const readFront = text => {
+      if (session) text = session.spoken(text);
+      if (!text) return;
+      if (session && /\p{Script=Arabic}/u.test(text)) {
+        if (!speech.speakTranslation(text, 'ar')) toast('No Arabic voice is available.');
+      } else speech.speak(text);
+    };
+    const say = (text) => { if (store.get('cards.say', true)) readFront(text); };
     const hear = (text, lang) => {
       const b = el('button', { class: 'icon-btn small', type: 'button', title: 'Listen', 'aria-label': 'Listen', html: icon('volume') });
-      b.addEventListener('click', (e) => { e.stopPropagation(); if (lang) speech.speakTranslation(text, lang); else speech.speak(text); });
+      b.addEventListener('click', (e) => { e.stopPropagation(); if (lang) speech.speakTranslation(text, lang); else readFront(text); });
       return b;
     };
     /** The sentence of a word or clause, with it marked. */
@@ -419,7 +438,8 @@ export class Words {
       const k = i.context.indexOf(i.text, Math.max(0, (i.contextOffset || 0) - 1));
       return k < 0 ? i.context : [i.context.slice(0, k), el('mark', {}, i.context.slice(k, k + i.text.length)), i.context.slice(k + i.text.length)];
     };
-    const known = () => [...firstTime.values()].filter(Boolean).length;
+    let knownCount = 0;
+    const known = () => knownCount;
     const go = (to) => {
       if (to < 0) return;
       if (to >= deck.length) { finish(); return; }
@@ -436,9 +456,12 @@ export class Words {
     const answer = (ok) => {
       const item = deck[at];
       if (!item || !shown) return;
-      call(`/api/words/${item.id}`, 'PUT', { known: ok })
+      if (!session) call(`/api/words/${item.id}`, 'PUT', { known: ok })
         .then((saved) => Object.assign(this.items.find((x) => x.id === saved.id) || {}, saved)).catch(() => {});
-      if (!firstTime.has(item.id)) firstTime.set(item.id, ok);
+      if (!firstTime.has(item.id)) {
+        firstTime.set(item.id, ok);
+        if (ok) knownCount++;
+      }
       if (!ok) deck.splice(Math.min(at + 4, deck.length), 0, item); // again, a few cards later
       go(at + 1);
     };
@@ -447,11 +470,11 @@ export class Words {
       flipped = false;
       const item = deck[at], c = this.categoryOf(item.category);
       const english = el('div', { class: 'fc-en' }, item.text, hear(item.text));
-      const meta = el('div', { class: 'fc-meta' }, el('span', { class: 'cat-dot', style: `background:${c.color}` }), `${c.name} · ${NAMES[item.mode][0]} · p.${item.page}`);
+      const meta = el('div', { class: 'fc-meta' }, el('span', { class: 'cat-dot', style: `background:${c.color}` }), `${session ? session.label(item) : c.name} · ${NAMES[item.mode][0]} · p.${item.page}`);
       const meaning = el('div', { class: 'fc-tr', dir, lang: t.lang }, t.lang ? '…' : 'No translation language chosen');
-      const own = item.mode === 'sentence' || item.context === item.text; // (a clause that is the whole sentence)
+      const own = !item.context || item.mode === 'sentence' || item.context === item.text; // (a clause that is the whole sentence)
       const sentence = own ? null : el('div', { class: 'fc-context' }, inContext(item));
-      const sentenceTr = own || !t.lang ? null : el('div', { class: 'fc-context-tr', dir, lang: t.lang });
+      const sentenceTr = session || own || !t.lang ? null : el('div', { class: 'fc-context-tr', dir, lang: t.lang });
       const frontFace = el('div', { class: 'fc-face fc-front' }, ...(reverse ? [meaning, meta] : [english, meta]),
         el('div', { class: 'fc-hint' }, 'Click to turn over'));
       const backFace = el('div', { class: 'fc-face fc-back' }, ...[reverse ? english : meaning, sentence, sentenceTr].filter(Boolean));
@@ -475,6 +498,18 @@ export class Words {
         el('div', { class: 'rec-buttons fc-buttons' }, again, knew));
       card.focus();
       if (!reverse) say(item.text);
+      if (session) {
+        meaning.removeAttribute('lang');
+        meaning.dir = 'auto';
+        meaning.textContent = item.meaning || 'Preparing meaning…';
+        const pronunciation = el('div', { dir: 'auto' }, item.pronunciation || '', ' Audio* ', hear(item.text));
+        backFace.append(pronunciation, el('small', {}, '* Generated'));
+        const result = await session.backOf(item);
+        if (shown?.item !== item || !card.isConnected) return;
+        meaning.textContent = result.meaning ? result.meaning + (item.meaning ? '' : ' *') : '[CHECK] p.' + item.page + ' · Translation unavailable';
+        if (!item.pronunciation && result.pronunciation) pronunciation.prepend(result.pronunciation + ' * ');
+        return;
+      }
       if (t.lang) {
         const text = await this.translation(item).catch(() => '');
         if (shown?.item !== item || !card.isConnected) return;
@@ -486,16 +521,16 @@ export class Words {
     const finish = () => {
       speech.stop();
       shown = null;
-      const missed = [...firstTime].filter(([, ok]) => !ok).map(([id]) => id);
+      const missed = new Set([...firstTime].filter(([, ok]) => !ok).map(([id]) => id));
       const choose = el('button', { class: 'btn', type: 'button' }, 'Choose cards');
-      const more = el('button', { class: 'btn primary', type: 'button', disabled: !missed.length }, `Practice the ${missed.length} I missed`);
+      const more = el('button', { class: 'btn primary', type: 'button', disabled: !missed.size }, `Practice the ${missed.size} I missed`);
       choose.addEventListener('click', back);
-      more.addEventListener('click', () => this.practice(cards.filter((c) => missed.includes(c.id)), { back, book }));
+      more.addEventListener('click', () => this.practice(cards.filter((c) => missed.has(c.id)), { back, book, session }));
       body.replaceChildren(el('div', { class: 'fc-done' },
         el('h3', {}, 'All done!'),
         el('p', {}, firstTime.size ? `${known()} of ${firstTime.size} known the first time.` : 'You went through the cards without answering them.'),
         el('div', { class: 'rec-buttons' }, choose, more)));
-      (missed.length ? more : choose).focus();
+      (missed.size ? more : choose).focus();
     };
     this.cardKeys = (e) => {
       if (!body.isConnected || !shown || e.target.closest?.('input, select, textarea')) return;

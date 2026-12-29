@@ -66,6 +66,10 @@ try {
   await page.click('.vg-footer .primary');
   await saved();
   const result = await sentences();
+  assert.deepEqual(await page.evaluate(() => {
+    const { doc, text } = window.aef.views[0];
+    return doc.vocabulary.map(i => text.text(...doc.sent[i]));
+  }), ['笔记', 'Test', '必须', '边']);
   assert.deepEqual(result.filter(t => ['笔记', 'Test', '必须', '边'].includes(t)), ['笔记', 'Test', '必须', '边']);
   await page.click('#edit-undo');
   await sleep(400);

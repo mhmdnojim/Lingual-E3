@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import library
 import ocr
+import designs
 
 
 class VocabularyGridTests(unittest.TestCase):
@@ -35,6 +36,12 @@ class VocabularyGridTests(unittest.TestCase):
         doc, _ = library._doc_in_areas(dict(w=1000, h=600, lines=[]), {}, None, False, areas)
         self.assertEqual([''.join(w[4] for w in doc['words'][a:b]) for a, b in doc['sent']],
                          [a['text'] for a in areas])
+
+    def test_grid_tags_survive_layout_clean_and_rebuild(self):
+        areas = designs.clean_areas([dict(x=0, y=i / 5, w=.5, h=.14, kind='paragraph', text=t, vocabulary=i > 0)
+                                     for i, t in enumerate(['Lesson 1', 'look after', 'pick up'])])
+        doc, _ = library._doc_in_areas(dict(w=1000, h=600, lines=[]), {}, None, False, areas)
+        self.assertEqual(doc['vocabulary'], [1, 2])
 
     def test_limits(self):
         with self.assertRaises(ocr.OcrError):

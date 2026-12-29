@@ -987,6 +987,21 @@ body.collecting .text-layer .hits rect { cursor: copy; }
 
 .dialog-body:has(.cards-setup), .dialog-body:has(.cards-practice) { display: block; }
 .cards-setup, .cards-practice { padding: 16px 18px 14px; width: min(560px, 94vw); }
+.cards-setup .bc-build { width: 100%; display: grid; text-align: left; justify-content: start; gap: 4px; margin: 0 0 14px; padding: 12px; white-space: normal; border-color: var(--accent); }
+.bc-build small, .bc-report small { color: var(--muted); font-weight: 400; }
+.bc-nav, .bc-report summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.bc-summary { display: grid; grid-template-columns: repeat(3, 1fr); margin: 12px 0; border-radius: 8px; background: var(--surface-2); }
+.bc-summary div { text-align: center; padding: 9px 2px; font-size: 12px; color: var(--muted); }
+.bc-summary strong { display: block; color: var(--text); font-size: 18px; }
+.bc-audit { max-height: 205px; overflow: auto; margin: 10px 0; font-size: 14px; }
+.bc-audit summary { cursor: pointer; padding: 7px 2px; }
+.bc-report { border-top: 1px solid var(--line); }
+.bc-report summary::before { content: '+'; }
+.bc-report[open] summary::before { content: '−'; }
+.bc-report small { margin-left: auto; }
+.bc-report .bc-check { margin: 3px; white-space: normal; overflow-wrap: anywhere; color: var(--accent); }
+.bc-list .cards-text, .cards-practice .fc-face { overflow-wrap: anywhere; min-width: 0; }
+.cards-setup progress { width: 100%; accent-color: var(--accent); }
 /* The three filters: one under the other in the list of cards, side by side above the card. */
 .cards-filters { display: grid; gap: 2px; margin-bottom: 6px; }
 .fc-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }

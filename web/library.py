@@ -177,6 +177,30 @@ def texts(b, start=0, count=40):
     return out
 
 
+def printed_card_lines(b, start, count):
+    """Original lines for the editor's PDF comparison. Respect the imported page selection."""
+    import pypdfium2 as pdfium
+    path = pdf_file(b)
+    if not path:
+        return {}
+    selected, _ = _selection(b, _options(b))
+    out = {}
+    start = max(0, start)
+    with _pdfium_lock, pdfium.PdfDocument(path) as pdf:
+        for p in _pages(b)[start:start + max(1, min(20, count))]:
+            index = int(p['n']) - 1
+            if not 0 <= index < len(selected):
+                continue
+            page = pdf[selected[index]]
+            try:
+                text = page.get_textpage().get_text_bounded()
+                if text.strip():
+                    out[f"p{p['n']}"] = [s.strip() for s in text.splitlines() if s.strip()]
+            finally:
+                page.close()
+    return out
+
+
 def full(b, user):
     """A book as the reader wants it: like a book of the original disc, plus the size of every page."""
     v = b['updated']
@@ -2455,6 +2479,8 @@ def _doc_in_areas(raw, options, img, stops, areas):
             found = {'pinyin': 0, 'margins': 0, 'lists': []}
         else:
             doc, found = _doc(part, options, img, stops, area['kind'])
+        if area.get('vocabulary') or area['kind'] == 'words':
+            doc['vocabulary'] = list(range(len(doc['sent'])))
         docs.append(doc)
         info = {k: info[k] + found[k] for k in info}
     return designs.join(docs), info

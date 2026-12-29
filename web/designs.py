@@ -427,13 +427,16 @@ def without_speakers(lines):
 def join(docs):
     """One page's text document of the documents of its areas, one after the other."""
     words, sents, clauses, blocks = [], [], [], []
+    vocabulary = []
     for d in docs:
         wa, sa, la = len(words), len(sents), 1 + max((w[5] for w in words), default=-1)
+        vocabulary.extend(sa + i for i in d.get('vocabulary', []))
         words += [w[:5] + [w[5] + la] + w[6:] for w in d['words']]
         sents += [[a + wa, b + wa] for a, b in d['sent']]
         clauses += [[a + wa, b + wa] for a, b in d.get('clause', [])]
         blocks += [[a + sa, b + sa] for a, b in d['blocks']]
-    return {'words': words, 'sent': sents, 'clause': clauses, 'blocks': blocks}
+    return {'words': words, 'sent': sents, 'clause': clauses, 'blocks': blocks,
+            **({'vocabulary': vocabulary} if vocabulary else {})}
 
 
 # ---------------------------------------------------------------- Kept, and changed by the owner
@@ -515,6 +518,8 @@ def _area(a):
         if not isinstance(a['text'], str) or len(a['text']) > 20000:
             raise ValueError('Corrected area text must be under 20,000 characters.')
         area['text'] = a['text'].strip()
+        if a.get('vocabulary') is True:
+            area['vocabulary'] = True
     if 'parts' in a:
         if not isinstance(a['parts'], list) or not 2 <= len(a['parts']) <= MOST_AREAS:
             raise ValueError('A merged area must have at least two source areas.')

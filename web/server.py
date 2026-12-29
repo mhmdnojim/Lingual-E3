@@ -1004,7 +1004,17 @@ class Handler(SimpleHTTPRequestHandler):
                 start, count = (int(query.get(k, [d])[0]) for k, d in (('from', '0'), ('count', '40')))
             except ValueError:
                 return self.denied('bad pages', 400)
-            return self.send_json(library.texts(library.get(m.group(1)), start, count))
+            book = library.get(m.group(1))
+            if query.get('source') == ['printed']:
+                if not library.can_edit(book, u):
+                    return self.denied()
+                if not self.feature('words'):
+                    return None
+                try:
+                    return self.send_json(library.printed_card_lines(book, start, count))
+                except (OSError, ValueError, RuntimeError, library.LibraryError):
+                    return self.denied('Could not read the original PDF. Try the saved text.', 400)
+            return self.send_json(library.texts(book, start, count))
         if m and m.group(2) == 'prepare':  # (an admin: the book's translations and voices got ready on the server)
             b = library.get(m.group(1))
             if not (u and u['admin'] and library.can_edit(b, u)):

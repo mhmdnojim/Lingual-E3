@@ -15,11 +15,13 @@ const MAX_UNDO = 80;
 
 export function toModel(doc) {
   if (!doc) return [];
+  const vocabulary = new Set(Array.isArray(doc.vocabulary) ? doc.vocabulary : []);
   return doc.blocks.map(([sa, sb]) => {
     const sents = [];
     for (let s = sa; s < sb; s++) {
       const [a, b] = doc.sent[s];
       sents.push(doc.words.slice(a, b).map((w) => ({
+        ...(vocabulary.has(s) ? { vocabulary: true } : {}),
         t: w[4], box: w[2] > 0 || w[3] > 0 ? [w[0], w[1], w[2], w[3]] : null, line: w[5], sp: w[6],
       })));
     }
@@ -28,7 +30,7 @@ export function toModel(doc) {
 }
 
 export function toDoc(model) {
-  const words = [], sent = [], clause = [], blocks = [];
+  const words = [], sent = [], clause = [], blocks = [], vocabulary = [];
   for (const block of model) {
     const first = sent.length;
     for (const s of block) {
@@ -37,12 +39,13 @@ export function toDoc(model) {
       for (const w of s) {
         words.push(w.box ? [...w.box.map((v) => Math.round(v)), w.t, w.line, w.sp ?? 1] : [0, 0, 0, 0, w.t, -1, w.sp ?? 1]);
       }
+      if (s.every(w => w.vocabulary)) vocabulary.push(sent.length);
       sent.push([a, words.length]);
       for (const [ca, cb] of clauseRanges(s.map((w) => w.t))) clause.push([a + ca, a + cb]);
     }
     if (sent.length > first) blocks.push([first, sent.length]);
   }
-  return { words, sent, clause, blocks };
+  return { words, sent, clause, blocks, ...(vocabulary.length ? { vocabulary } : {}) };
 }
 
 /** Words joined into one sentence: no space left between two Chinese characters (a sentence cut at the end of a line has one). */
@@ -1950,6 +1953,7 @@ export class TextEditor {
         const areas = entries.map(({ text, indices }) => {
           const box = gridBounds(rect, grid, indices);
           const words = layoutInBox(tokenize(text), box, box.h, 0);
+          for (const word of words) word.vocabulary = true;
           if (grid.rtl) for (const word of words) word.box[0] = box.x * 2 + box.w - word.box[0] - word.box[2];
           return { rect: box, blocks: [[words]] };
         });

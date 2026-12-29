@@ -126,6 +126,9 @@ try {
   // ---- Apply keeps the corrections made in the reader: a word corrected and two sentences joined there
   // are still so after a box is moved in the reading order and the page is made again.
   const before = await api('GET', `/api/text/${book.id}/p1`);
+  const original = await api('GET', '/api/books/' + book.id + '/texts?source=printed&from=0&count=1');
+  assert.deepEqual(Object.keys(original), ['p1']);
+  assert.match(original.p1.join(' '), /Our reading page/);
   assert.ok(before.sent.length >= 2, 'the fixture page has two sentences at least');
   const mine = structuredClone(before);
   mine.words[0][4] = 'CORRECTED';

@@ -850,7 +850,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       label: 'Use in layout', read: grid => onReadArea(n, { ...rect, grid }),
       apply: (entries, grid) => {
         if (at !== n || mine() !== d || !node.isConnected) throw new Error('The page changed. Draw the grid again.');
-        const boxes = entries.map(({ text, indices }) => ({ ...gridBounds(rect, grid, indices), kind: 'paragraph', text }));
+        const boxes = entries.map(({ text, indices }) => ({ ...gridBounds(rect, grid, indices), kind: 'paragraph', text, vocabulary: true }));
         if (boxes.some(a => a.w < .004 || a.h < .004)) throw new Error('The cells are too small. Try fewer rows or columns.');
         const covered = coveredAreas(d.areas, rect).filter(a => boxes.some(b =>
           a.x + a.w / 2 >= b.x && a.x + a.w / 2 <= b.x + b.w && a.y + a.h / 2 >= b.y && a.y + a.h / 2 <= b.y + b.h));
