@@ -8,6 +8,7 @@ import { speechDialog } from './transcription.js';
 import { speech } from './speech.js';
 import { kept } from './keep.js';
 import { requestAILayout } from './layout-ai.js';
+import { processingCenter } from './processing.js';
 import { usersAdmin } from './admin-users.js';
 import { permissionsAdmin } from './admin-permissions.js';
 import { Wizard, wizardPage, STEP } from './wizard.js';
@@ -69,20 +70,47 @@ export async function serverPhoto(file) {
 }
 
 /** Send one file (the body as it is) with progress; resolves when the server has it. */
-function upload(url, file, onProgress) {
+function upload(url, file, onProgress, headers = {}) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open('PUT', url);
+    for (const [key, value] of Object.entries(headers)) x.setRequestHeader(key, String(value));
     x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
     x.onload = () => {
       let d = {};
       try { d = JSON.parse(x.responseText); } catch { /* not JSON */ }
       if (x.status >= 200 && x.status < 300) resolve(d);
-      else reject(new Error(d.error || `Upload failed (${x.status}).`));
+      else reject(Object.assign(new Error(d.error || `Upload failed (${x.status}).`), { invalidSource: d.invalidSource }));
     };
     x.onerror = () => reject(new Error('The upload was cut off. Check the connection and try again.'));
     x.send(file);
   });
+}
+
+const UPLOAD_CHUNK = 2 * 1024 * 1024;
+
+// Hash the ordered chunk hashes so even large scans need only one chunk in memory.
+async function fingerprint(file) {
+  const hashes = [];
+  for (let start = 0; start < file.size; start += UPLOAD_CHUNK) {
+    const bytes = await file.slice(start, start + UPLOAD_CHUNK).arrayBuffer();
+    hashes.push(...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+  }
+  const key = await crypto.subtle.digest('SHA-256', new Uint8Array(hashes));
+  return [...new Uint8Array(key)].map((n) => n.toString(16).padStart(2, '0')).join('');
+}
+
+async function sendChunks(url, file, key, progress, saved) {
+  let offset = saved?.done || 0;
+  if (saved?.state === 'paused') throw new Error('An administrator paused this transfer.');
+  progress(offset / file.size);
+  while (offset < file.size) {
+    const chunk = file.slice(offset, offset + UPLOAD_CHUNK);
+    const result = await upload(url, chunk, (f) => progress((offset + chunk.size * f) / file.size),
+      { 'X-Upload-Key': key, 'X-Upload-Offset': offset, 'X-Upload-Size': file.size });
+    if (result.done !== offset + chunk.size) throw new Error('The server did not confirm this part. Please retry.');
+    offset = result.done;
+  }
 }
 
 /**
@@ -1272,14 +1300,14 @@ export class Library {
       questions.node.hidden = k === 'text';
       questions.setKind(k);
     };
-    // Who can see the book: only the owner (and the site admins), or everyone as soon as it is made.
+    // Who can see the book: only the reader and site owner, or everyone as soon as it is made.
     const who = (() => {
       const lic = this.me.licenses || {};
       const choice = (value, label, hint) => {
         const input = el('input', { type: 'radio', name: 'add-who', value, checked: value === 'private' });
         return { input, node: el('label', { class: 'check who-choice' }, input, el('span', {}, el('b', {}, label), el('small', { class: 'hint' }, ` ${hint}`))) };
       };
-      const mine = choice('private', 'Only me', 'private: no one else sees it (the site admins can).');
+      const mine = choice('private', 'Only me', 'Private. The site owner can open it for support. Admins can monitor uploads.');
       const all = choice('public', 'Everyone', 'shown in the Public library when it is ready; you can make it private again later.');
       const license = el('select', { class: 'select' }, el('option', { value: '' }, 'Choose the licence…'),
         ...Object.entries(lic).map(([k, name]) => el('option', { value: k }, name)));
@@ -1344,30 +1372,73 @@ export class Library {
 
   async add(d, form) {
     // (a Word file is made into a PDF on the server: the book is a PDF book)
-    const book = await api('POST', '/api/books', { kind: d.kind === 'word' ? 'pdf' : d.kind, title: d.title, author: d.author, ...d.place, ...d.share, importOptions: d.options });
+    const meta = { kind: d.kind === 'word' ? 'pdf' : d.kind, title: d.title, author: d.author, ...d.place, ...d.share, importOptions: d.options };
     const bar = el('div', { class: 'rec-progress' }, el('div'));
-    const stage = el('p', { class: 'hint' }, 'Sending…');
+    const stage = el('p', { class: 'hint' }, 'Preparing upload...');
     form.replaceChildren(el('h3', { class: 'lib-progress-title' }, d.title), bar, stage);
-    const show = (frac, text) => { bar.firstChild.style.width = `${Math.round(frac * 100)}%`; stage.textContent = text; };
-    const src = (part) => `/api/books/${book.id}/source/${part}`;
+    const show = (frac, text) => { bar.firstChild.style.width = Math.round(frac * 100) + '%'; stage.textContent = text; };
+    let book, resumeKey;
     try {
+      const parts = [];
       if (d.kind === 'text') {
-        await upload(src('text'), new Blob([JSON.stringify({ text: d.text })], { type: 'application/json' }), () => {});
-        if (d.picture) await upload(src('picture'), await serverPhoto(d.picture), (f) => show(f, 'Sending the picture…'));
-      } else if (d.kind === 'pdf') {
-        await upload(src('pdf'), d.files[0], (f) => show(f, `Sending the PDF… ${Math.round(f * 100)}%`));
-      } else if (d.kind === 'word') {
-        await upload(src('word'), d.files[0], (f) => show(f, f < 1 ? `Sending the Word file… ${Math.round(f * 100)}%`
-          : 'Making the Word file into a PDF… (a big file takes a minute or two)'));
+        parts.push(['text', new Blob([JSON.stringify({ text: d.text })], { type: 'application/json' })]);
+        if (d.picture) parts.push(['picture', await serverPhoto(d.picture)]);
+      } else if (['pdf', 'word'].includes(d.kind)) {
+        parts.push([d.kind, d.files[0]]);
       } else {
-        for (const [k, f] of d.files.entries()) {
-          await upload(src(`image-${k}`), await serverPhoto(f), (x) => show((k + x) / d.files.length, `Sending photo ${k + 1} of ${d.files.length}…`));
+        for (const [k, f] of d.files.entries()) parts.push(['image-' + k, await serverPhoto(f)]);
+      }
+      const keys = [];
+      let previous = false;
+      if (window.crypto?.subtle) {
+        for (const [part, file] of parts) {
+          show(0, 'Checking ' + (file.name || part) + ' for saved progress...');
+          keys.push(await fingerprint(file));
+        }
+        resumeKey = 'lb-upload-' + this.user.id + '-' + await fingerprint(new Blob([JSON.stringify([meta, keys])]));
+        let id;
+        try { id = localStorage.getItem(resumeKey); } catch { /* storage unavailable */ }
+        if (/^L[0-9a-f]{10}$/.test(id)) {
+          try {
+            const row = await api('GET', '/api/books/' + id + '/source/' + parts[0][0]);
+            if (!row.token || (row.token === keys[0] && row.state !== 'cancelled')) {
+              book = { id, ...meta };
+              previous = true;
+            }
+          } catch (err) { if (err.status !== 404) throw err; }
         }
       }
+      if (!book) book = await api('POST', '/api/books', meta);
+      if (resumeKey) {
+        try { localStorage.setItem(resumeKey, book.id); } catch { resumeKey = null; }
+      }
+      for (const [k, [part, file]] of parts.entries()) {
+        const url = '/api/books/' + book.id + '/source/' + part;
+        const progress = (f) => show((k + f) / parts.length, f === 1 && part === 'word' ? 'Converting Word to PDF...'
+          : 'Sending ' + (file.name || part) + ' (' + (k + 1) + '/' + parts.length + ') ' + Math.round(100 * f) + '%');
+        if (!keys[k]) await upload(url, file, progress);
+        else {
+          const saved = previous ? await api('GET', url) : null;
+          if (saved?.state === 'cancelled') {
+            localStorage.removeItem(resumeKey);
+            throw new Error('Upload cancelled. Retry to start a new upload.');
+          }
+          if (saved?.token && saved.token !== keys[k]) throw new Error('The original file is required.');
+          await sendChunks(url, file, keys[k], progress, saved);
+        }
+      }
+      if (resumeKey) localStorage.removeItem(resumeKey);
     } catch (err) {
-      await api('DELETE', `/api/books/${book.id}`).catch(() => {}); // (no empty book left behind: add it again)
+      if (err.invalidSource && resumeKey) {
+        try { localStorage.removeItem(resumeKey); } catch { /* storage unavailable */ }
+      }
+      const canResume = book && resumeKey && !err.invalidSource;
+      if (book && !canResume) await api('DELETE', '/api/books/' + book.id).catch(() => {});
       form.replaceChildren(el('p', { class: 'form-msg' }, err.message),
-        el('div', { class: 'form-buttons' }, el('button', { class: 'btn', type: 'button', onclick: () => { closeDialog(); this.setScope('mine'); } }, 'Close')));
+        ...(canResume ? [el('p', { class: 'hint' }, 'Retry here or choose the same files and settings in Add a book on this browser to resume.')] : []),
+        el('div', { class: 'form-buttons' },
+          el('button', { class: 'btn primary', type: 'button', onclick: () => this.add(d, form) }, 'Retry'),
+          el('button', { class: 'btn', type: 'button', onclick: () => { closeDialog(); this.setScope('mine'); } }, 'Close')));
       return;
     }
     if (d.kind === 'text') this.makeAll(book);
@@ -1997,16 +2068,80 @@ export class Library {
     };
     start.addEventListener('click', async () => {
       start.disabled = true;
-      try { s = await api('POST', url, choice()); draw(); watch(); } catch (err) { say.textContent = err.message; say.classList.add('form-msg'); } finally { start.disabled = false; }
+      try { s = await api('POST', url, choice()); draw(); watch(); refreshQueue(); } catch (err) { say.textContent = err.message; say.classList.add('form-msg'); } finally { start.disabled = false; }
     });
-    stopBtn.addEventListener('click', async () => { try { s = await api('POST', `${url}/stop`); draw(); watch(); } catch (err) { toast(err.message); } });
+    stopBtn.addEventListener('click', async () => { try { s = await api('POST', `${url}/stop`); draw(); watch(); refreshQueue(); } catch (err) { toast(err.message); } });
     remove.addEventListener('click', async () => {
       if (!confirm(`Remove the ${n(s.kept.files)} sounds of “${book.title}” from the server? Its translations stay.`)) return;
-      try { s = await api('DELETE', url); draw(); toast('The voices of this book were removed from the server.'); } catch (err) { toast(err.message); }
+      try { s = await api('DELETE', url); draw(); refreshQueue(); toast('The voices of this book were removed from the server.'); } catch (err) { toast(err.message); }
     });
 
+    const queueTitle = el('summary', {}, 'Preparation queue');
+    const queueList = el('div', { class: 'prep-queue' });
+    const queueNote = el('p', { class: 'hint' });
+    const queue = el('details', { class: 'prep-part', open: true }, queueTitle,
+      el('p', { class: 'hint' }, 'One book can translate while another generates audio. Times exclude waiting and provider delays.'),
+      queueNote, queueList);
+    let queueTimer, revision = 0;
+    const refreshQueue = async () => {
+      clearTimeout(queueTimer);
+      const request = ++revision;
+      try {
+        const jobs = await api('GET', '/api/books/prepare-queue');
+        if (request !== revision || !box.isConnected) return;
+        // An admin may have resumed this book from a different tab.
+        if (!running() && jobs.some((j) => j.id === book.id && ['working', 'waiting'].includes(j.state))) {
+          const before = s;
+          const latest = await api('GET', url);
+          if (request !== revision || !box.isConnected) return;
+          if (s === before) { s = latest; draw(); watch(); }
+        }
+        queueTitle.textContent = 'Preparation queue · ' + jobs.length;
+        queueNote.textContent = jobs.length ? '' : 'No books running, waiting or paused.';
+        queueNote.hidden = !!jobs.length;
+        const active = document.activeElement;
+        const focus = queueList.contains(active) && active.dataset.action;
+        queueList.replaceChildren(...jobs.map((job) => {
+          const paused = ['paused', 'error'].includes(job.state);
+          const lane = job.lane === 'voice' ? 'Voices' : 'Translation';
+          const label = job.position ? 'Waiting #' + job.position : ({
+            working: 'Running', pausing: 'Pausing…', paused: 'Paused', error: 'Needs attention',
+          })[job.state];
+          const percent = job.total ? Math.min(100, Math.floor(job.done * 100 / job.total)) : 0;
+          const mins = Math.max(1, Math.ceil(job.seconds / 60));
+          const time = mins < 60 ? mins + ' min' : Math.floor(mins / 60) + ' h ' + mins % 60 + ' min';
+          const action = (key, text) => el('button', { type: 'button', class: 'btn',
+            dataset: { action: job.id + '-' + key }, 'aria-label': text + ' · ' + job.title,
+            onclick: async (event) => {
+              event.currentTarget.disabled = true;
+              try {
+                const result = await api('POST', '/api/books/' + job.id + '/prepare/' + key);
+                if (job.id === book.id) { s = result; draw(); watch(); }
+              } catch (err) { toast(err.message); }
+              refreshQueue();
+            } }, text);
+          return el('div', { class: 'prep-job', dataset: { state: job.state } },
+            el('div', { class: 'prep-job-head' }, el('strong', {}, job.title + (job.id === book.id ? ' · This book' : '')),
+              el('span', {}, lane + ' · ' + label)),
+            el('progress', { max: 100, value: percent, 'aria-label': job.title }),
+            el('div', { class: 'hint' }, percent + '% · ' + n(job.done) + ' / ' + n(job.total) + ' items' +
+              (job.seconds ? ' · About ' + time + ' left' : '')),
+            !job.position && el('div', { class: 'hint' }, job.stage),
+            job.state !== 'pausing' && el('div', { class: 'wizard-actions' },
+              paused ? action('resume', 'Resume') : action('stop', 'Pause'),
+              job.position > 1 && action('priority', 'Move to front')));
+        }));
+        if (focus) queueList.querySelector('[data-action="' + focus + '"]')?.focus({ preventScroll: true });
+      } catch {
+        if (request !== revision) return;
+        queueNote.hidden = false;
+        queueNote.textContent = 'Could not refresh the queue. Retrying…';
+      }
+      if (box.isConnected) queueTimer = setTimeout(refreshQueue, 5000);
+    };
     const c = s.counts;
     box.replaceChildren(
+      queue,
       el('p', { class: 'prep-book' }, `This book: ${n(c.pages)} pages with text, ${n(c.sentences)} sentences, ${n(c.words)} different words.`),
       el('details', { class: 'prep-part', open: true }, el('summary', {}, 'Translations ', langCount),
         find, langList),
@@ -2021,6 +2156,7 @@ export class Library {
     estimate();
     draw();
     watch();
+    refreshQueue();
   }
 
   /** Step 6: the book is ready. Finish opens it; the steps above stay open to change the layouts again. */
@@ -2831,13 +2967,17 @@ To use another, press Cancel and choose it in “Written by”. You can pause or
   async renderAdmin(gen) {
     const body = $('#lib-body');
     const codes = Boolean(this.me.subscription?.required);
-    const parts = [['users', 'Users'], ['permissions', 'Permissions'], ['books', 'Books and reports'], ['give', 'Give books'], ...(codes ? [['plans', 'Plans and payments'], ['codes', 'Access codes']] : []),
+    const parts = [['users', 'Users'], ['permissions', 'Permissions'], ['processing', 'Processing Center'], ['books', 'Books and reports'], ['give', 'Give books'], ...(codes ? [['plans', 'Plans and payments'], ['codes', 'Access codes']] : []),
       ['stats', 'Statistics'], ...(this.user?.owner ? [['api', 'API']] : [])];
     let part = store.get('adminTab', 'users');
     if (!parts.some(([k]) => k === part)) part = 'users';
     const bar = el('div', { class: 'seg admin-tabs', role: 'radiogroup', 'aria-label': 'Admin' },
       ...parts.map(([k, label]) => el('button', { type: 'button', role: 'radio', 'aria-checked': String(k === part), dataset: { adminTab: k },
         onclick: () => { store.set('adminTab', k); this.renderAdmin(this.gen); } }, label)));
+    if (part === 'processing') {
+      body.replaceChildren(el('div', { class: 'admin' }, bar, processingCenter(api, this.user?.owner)));
+      return;
+    }
     if (part === 'users') {
       body.replaceChildren(el('div', { class: 'admin' }, bar,
         usersAdmin({ me: this.me.user, plans: codes, openDialog: showDialog, closeDialog })));

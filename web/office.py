@@ -68,7 +68,7 @@ def kind_of(data):
     """The kind of Word file these bytes are ('.docx', '.doc', '.rtf', '.odt'), or None."""
     if data[:4] == b'PK\x03\x04':  # (a .docx and an .odt are zip files)
         try:
-            with zipfile.ZipFile(io.BytesIO(data)) as z:
+            with zipfile.ZipFile(data if hasattr(data, "seek") else io.BytesIO(data)) as z:
                 names = set(z.namelist())
                 if 'word/document.xml' in names:
                     return '.docx'

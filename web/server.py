@@ -154,6 +154,8 @@ import db
 import devices
 import ids
 import library
+import processing
+import book_uploads
 import prepare
 import layout_ai
 import mailer
@@ -840,6 +842,8 @@ class Handler(SimpleHTTPRequestHandler):
             if (allowed and MODE == 'public' and subscriptions.required() and u and not u['admin']
                     and b and b['owner'] != u['id']):
                 allowed = subscriptions.can_access_book(u['id'], book)
+            if allowed:
+                processing.accessed(b, u, 'Changed private book' if write else 'Opened private book')
             return allowed
         return MODE != 'public'
 
@@ -955,6 +959,14 @@ class Handler(SimpleHTTPRequestHandler):
 
     def get_library(self, path, query):
         u = self.user()
+        if path == '/api/admin/processing':
+            if not u or not u['admin']:
+                return self.denied()
+            return self.send_json(processing.dashboard(accounts.is_owner(u)))
+        if path == '/api/books/prepare-queue':
+            if not u or not u['admin']:
+                return self.denied()
+            return self.send_json(prepare.dashboard(redact=not accounts.is_owner(u)))
         if path == '/api/branches':
             return self.send_json(branches.all_branches())
         if path == '/api/books':
@@ -976,6 +988,11 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({'error': 'This book does not exist, or is not shared.'}, 404)
             return self.send_json(library.full(b, u))
         m = API_BOOK_PART.match(path)
+        if m and m.group(2) == 'source' and m.group(3):
+            b = library.get(m.group(1))
+            if not (u and b and b['owner'] == u['id'] and b['status'] == 'new'):
+                return self.denied('Upload no longer available.', 404)
+            return self.send_json(book_uploads.status(b['id'], m.group(3)) or {})
         if m and m.group(2) == 'contents':  # (the lessons or chapters of a book: whoever may read it)
             if not self.book_access(m.group(1)):
                 return self.send_json({'error': 'This book does not exist, or is not shared.'}, 404)
@@ -990,7 +1007,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(library.texts(library.get(m.group(1)), start, count))
         if m and m.group(2) == 'prepare':  # (an admin: the book's translations and voices got ready on the server)
             b = library.get(m.group(1))
-            if not (b and u and u['admin']):
+            if not (u and u['admin'] and library.can_edit(b, u)):
                 return self.denied()
             return self.send_json(prepare.status(b))
         if m and m.group(2) == 'job':
@@ -1259,6 +1276,19 @@ class Handler(SimpleHTTPRequestHandler):
     def change_library(self, method, path):
         u = self.user()
         try:
+            if method == 'POST' and path == '/api/admin/processing':
+                if not u or not u['admin']:
+                    return self.denied()
+                body = self.read_body()
+                if body is None:
+                    return None
+                if isinstance(body, dict) and body.get('action') == 'settings' and not accounts.is_owner(u):
+                    return self.denied()
+                try:
+                    processing.action(u, body, accounts.is_owner(u))
+                except ValueError as err:
+                    return self.send_json({'error': str(err)}, 409)
+                return self.send_json({'ok': True})
             if method == 'POST' and path == '/api/books':
                 if not u:
                     return self.need_account()
@@ -1288,6 +1318,10 @@ class Handler(SimpleHTTPRequestHandler):
                 body = self.read_body()
                 if body is None:
                     return None
+                book = library.get(m.group(1))
+                if book and not library.can_edit(book, u):
+                    return self.denied()
+                processing.accessed(book, u, 'Moderated private book')
                 library.moderate(m.group(1), str(body.get('action', '')))
                 return self.send_json({'ok': True})
             m = API_BOOK.match(path)
@@ -1317,6 +1351,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({'ok': True})
             if not library.can_edit(b, u):
                 return self.need_account() if not u else self.denied()
+            processing.accessed(b, u, 'Changed private book')
             if part in ('pictures', 'buttons') and not self.feature('correction'):
                 return None
             if part == 'prepare':  # every sentence and word translated and read aloud, kept on the server (prepare.py)
@@ -1328,6 +1363,14 @@ class Handler(SimpleHTTPRequestHandler):
                 if method == 'POST' and m.group(3) == 'stop':
                     prepare.stop(b['id'])
                     return self.send_json(prepare.status(b))
+                if method == 'POST' and m.group(3) in ('resume', 'priority'):
+                    try:
+                        if m.group(3) == 'resume':
+                            return self.send_json(prepare.continue_job(b))
+                        prepare.prioritize(b['id'])
+                        return self.send_json(prepare.status(b))
+                    except ValueError as e:
+                        return self.send_json({'error': str(e)}, 409)
                 if method == 'POST' and not m.group(3):
                     if tts.missing_packages('en-US-AriaNeural'):
                         return self.send_json({'error': 'The voices are not installed on the server (python -m pip install edge-tts).'}, 503)
@@ -1350,13 +1393,24 @@ class Handler(SimpleHTTPRequestHandler):
                 library.delete(b)
                 return self.send_json({'ok': True})
             if part == 'source' and method == 'PUT' and m.group(3):  # (an admin's PDF can be bigger)
+                if m.group(3) != 'better-pdf':
+                    try:
+                        result = book_uploads.receive(b, u, m.group(3), self.rfile,
+                                                      int(self.headers.get('Content-Length') or 0), self.headers)
+                    except book_uploads.InvalidSource as exc:
+                        self.close_connection = True
+                        return self.send_json({'error': str(exc), 'invalidSource': True}, 400)
+                    except (library.LibraryError, ValueError) as exc:
+                        self.close_connection = True
+                        return self.send_json({'error': str(exc)}, 400)
+                    except OSError:
+                        self.close_connection = True
+                        return self.send_json({'error': 'Upload interrupted. Check storage and retry.'}, 503)
+                    return self.send_json(result)
                 data = self.read_body(max(MAX_UPLOAD, (library.limits(u)['pdf_mb'] + 1) * 1024 * 1024), raw=True)
                 if data is None:
                     return None
-                if m.group(3) == 'better-pdf':  # (a finished book's PDF, clearer: its pages drawn again, all else kept)
-                    return self.send_json({'ok': True, 'pages': library.replace_pdf(b, u, data)})
-                library.save_source(b, u, m.group(3), data)
-                return self.send_json({'ok': True})
+                return self.send_json({'ok': True, 'pages': library.replace_pdf(b, u, data)})
             if part == 'make' and method == 'POST':
                 if not u['admin'] and accounts.limited('make', str(u['id']), 30, 86400):
                     return self.send_json({'error': 'You made many books today. Try again tomorrow.'}, 429)
@@ -1813,6 +1867,7 @@ class Handler(SimpleHTTPRequestHandler):
             f = library.preview_file_path(m.group(1), m.group(2), token) if library.can_edit(b, self.user()) else None
             if not f:
                 return self.send_error(404)
+            processing.accessed(b, self.user())
             return self.send_file(f, 'image/webp', private=True)
         m = LIB_PDF.match(path)
         if m:  # the book's PDF, with the pictures replaced: only its owner
@@ -1823,6 +1878,7 @@ class Handler(SimpleHTTPRequestHandler):
             if not self.feature('download_pdf'):
                 return None
             name = re.sub(r'[^\w.-]+', '-', b['title'], flags=re.ASCII).strip('-')[:80] or 'book'
+            processing.accessed(b, self.user(), 'Downloaded private PDF')
             return self.send_migration_file(f, 'application/pdf', download=f'{name}.pdf')
         m = LIB_DESIGN_FILE.match(path)
         if m:  # a page drawn small, to see its design: only its owner
@@ -1831,6 +1887,7 @@ class Handler(SimpleHTTPRequestHandler):
             f = library.design_picture(m.group(1), int(m.group(2)), query.get('full') == ['1']) if library.can_edit(b, self.user()) else None
             if not f:
                 return self.send_error(404)
+            processing.accessed(b, self.user())
             return self.send_file(f, 'image/webp', private=True)
         m = LIB_FILE.match(path)
         if m:
@@ -2776,6 +2833,7 @@ def main():
     if remade:
         print(f'Sentences made again on {remade} pages: Chinese and English are a sentence each.')
     if not STUDENT:
+        processing.recover()
         prepare.resume()  # (books being got ready for their readers when the server stopped: they go on)
     server = None
     for port in range(args.port, args.port + (1 if MODE == 'public' else 20)):

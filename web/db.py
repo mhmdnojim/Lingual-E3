@@ -13,6 +13,23 @@ DATA = os.environ.get('LB_DATA_DIR') or os.path.join(WEB, 'library')
 LOCAL_USER = 1  # on this computer (no login) everything belongs to user 1, the admin
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS processing_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, book TEXT NOT NULL, kind TEXT NOT NULL, args TEXT NOT NULL,
+  state TEXT NOT NULL, stage TEXT DEFAULT '', done INTEGER DEFAULT 0, total INTEGER DEFAULT 0,
+  retry_pages TEXT DEFAULT '[]', priority INTEGER DEFAULT 0, started INTEGER DEFAULT 0, updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS processing_state ON processing_jobs(state,book);
+CREATE INDEX IF NOT EXISTS processing_book ON processing_jobs(book,id);
+CREATE TABLE IF NOT EXISTS processing_settings (id INTEGER PRIMARY KEY, settings TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS book_uploads (
+  book TEXT NOT NULL, part TEXT NOT NULL, token TEXT NOT NULL, done INTEGER NOT NULL,
+  total INTEGER NOT NULL, state TEXT NOT NULL, started INTEGER NOT NULL, updated INTEGER NOT NULL,
+  PRIMARY KEY(book,part)
+);
+CREATE TABLE IF NOT EXISTS processing_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, actor INTEGER, book TEXT, action TEXT, stamp INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
@@ -213,6 +230,8 @@ def conn():
             c.row_factory = sqlite3.Row
             c.execute('PRAGMA journal_mode=WAL')
             c.executescript(SCHEMA)
+            if 'retry_pages' not in {r[1] for r in c.execute('PRAGMA table_info(processing_jobs)')}:
+                c.execute("ALTER TABLE processing_jobs ADD COLUMN retry_pages TEXT DEFAULT '[]'")
             # Keep existing personal libraries usable as the importer gains options.
             columns = {r[1] for r in c.execute('PRAGMA table_info(books)').fetchall()}
             if 'import_options' not in columns:

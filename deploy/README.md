@@ -301,13 +301,34 @@ reader; it does not automatically rewrite an arbitrary application's code or Fla
   Do not expose the data directory as a static website: artifacts/media are served only through
   permission-checked routes. Uploaded EXE, scripts and HTML remain inert and are never served.
 
+### Monitoring book preparation
+
+Open **Admin → Processing Center** to see uploads, previews, book builds,
+translations and voices across accounts. Filter by user, title, task or status.
+Helper admins can manage the queue. Only the site owner can change limits or
+open another user's private book through **Admin → Users**. The owner can
+review recent administrative actions in Processing Center.
+
+Run one application server process per database. It accepts up to eight file
+transfers at a time. Book previews and builds share one worker by default.
+The owner can set this to two or three under **Processing limits**. Check RAM,
+CPU and free disk space before increasing it. Translation and voice preparation
+each have a separate worker. Extra work waits in the queue.
+
+Keep the browser open while sending files. If interrupted, use **Add a book**
+in the same browser and account with the same files and settings to resume.
+Once a job is queued on the server, closing the browser is fine. After a
+server restart, queued jobs resume and interrupted builds can repeat work.
+Let running builds finish before first upgrading from the old in-memory queue.
+The **Import old app** workflow has its own progress screen.
+
 ### General notes
 
 - Where things are on the server: the code in `/opt/lingua-books`, everything people add in
   `/var/lib/lingua-books`, the settings in `/etc/lingua-books.env` (after a change:
   `systemctl restart lingua-books`).
 - **Backups**: see "Backup, and moving to a new server" below.
-- **Limits** for each account (in `web/library.py`, `LIMITS`): 100 books, 600 MB, PDFs up to
+- **Default limits** for each account (in `web/library.py`, `LIMITS`): 100 books, 600 MB, PDFs up to
   500 MB (a whole textbook) and 300 pages, 200 photos per book, 30 new books and 40 MP3s a day.
   Admins have no limits of books and space.
 - **Reports**: a book reported by three different people is hidden at once until an admin looks

@@ -33,7 +33,6 @@ import io
 import hashlib
 import json
 import os
-import queue
 import random
 import re
 import secrets
@@ -46,7 +45,9 @@ import unicodedata
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
+import accounts
 import branches
+import processing
 import db
 import designs
 import ids
@@ -104,7 +105,8 @@ def get(bid):
 
 
 def can_edit(b, user):
-    return bool(b and user and (user['admin'] or b['owner'] == user['id']))
+    return bool(b and user and (b['owner'] == user['id'] or
+                (user['admin'] and (b['visibility'] == 'public' or accounts.is_owner(user)))))
 
 
 def can_read(b, user):
@@ -379,6 +381,8 @@ def update(b, meta):
 
 
 def delete(b):
+    for table in ('processing_jobs', 'book_uploads'):
+        db.run(f'DELETE FROM {table} WHERE book=?', (b['id'],))
     shutil.rmtree(folder(b['id']), ignore_errors=True)
     db.run('DELETE FROM books WHERE id = ?', (b['id'],))
     db.run('DELETE FROM links WHERE book = ?', (b['id'],))  # (its copies in other branches)
@@ -439,6 +443,10 @@ def give(actor, book_ids, user_ids, public=False):
         if not b:
             out['problems'].append(f'Book {bid} was not found.')
             continue
+        if not can_edit(b, actor):
+            out['problems'].append('Only the site owner may give another account\'s private book.')
+            continue
+        processing.accessed(b, actor, 'Copied or shared private book')
         for u in users:
             if u['id'] == b['owner']:
                 out['problems'].append(f"“{b['title']}” is {u['name']}’s own book already.")
@@ -571,7 +579,7 @@ def save_source(b, user, part, data):
             raise LibraryError(str(e))
         return
     if part == 'pdf' and b['kind'] == 'pdf':
-        if not data.startswith(b'%PDF'):
+        if data[:4] != b'%PDF':
             raise LibraryError('This is not a PDF file.')
         most = limits(user)['pdf_mb']
         if len(data) > most * 2 ** 20:
@@ -606,11 +614,9 @@ def save_source(b, user, part, data):
 
 # ---------------------------------------------------------------- Making the pages (in the background)
 
-_queue = queue.Queue()
 _jobs = {}      # making all the pages of a book
 _samples = {}   # making a sample: {'state': 'working' | 'error' | 'done', 'stage', 'done', 'total', 'error'}
 _jobs_lock = threading.Lock()
-_worker = None
 
 
 def job(bid):
@@ -620,22 +626,19 @@ def job(bid):
 
 
 def _set_job(bid, **kw):
+    processing.checkpoint(bid, kw)
     with _jobs_lock:
         _jobs.setdefault(bid, {}).update(kw)
 
 
 def _set_sample(bid, **kw):
+    processing.checkpoint(bid, kw)
     with _jobs_lock:
         _samples.setdefault(bid, {}).update(kw)
 
 
 def _queue_up(item):
-    global _worker
-    _queue.put(item)
-    with _jobs_lock:
-        if _worker is None or not _worker.is_alive():
-            _worker = threading.Thread(target=_work, daemon=True)
-            _worker.start()
+    processing.submit(item)
 
 
 def _selection(b, options):
@@ -674,8 +677,6 @@ def _selection(b, options):
 def start(b):
     """Make (or make again) all the pages of a book in the background, as its options say."""
     _selection(b, _options(b))
-    db.run("UPDATE books SET status = 'working', error = '', updated = ? WHERE id = ?", (int(time.time()), b['id']))
-    _set_job(b['id'], state='waiting', done=0, total=0, stage='Waiting…')
     _queue_up(('make', b['id']))
 
 
@@ -709,7 +710,7 @@ def replace_pdf(b, user, data):
     bid = b['id']
     if b['kind'] != 'pdf' or b['status'] != 'ready':
         raise LibraryError('Only the PDF of a finished book can be replaced.')
-    if not data.startswith(b'%PDF'):
+    if data[:4] != b'%PDF':
         raise LibraryError('This is not a PDF file.')
     most = limits(user)['pdf_mb']
     if len(data) > most * 2 ** 20:
@@ -1296,20 +1297,18 @@ def analyze_layout(b, n, key, model, refresh=False, progress=None, instruction='
         return {**page, **output}
 
 
-def _work():
-    while True:
-        what, bid, *args = _queue.get()
-        try:
-            ({'make': _make, 'sample': _make_sample, 'layouts': _prepare_layouts, 'pages': _make_pages, 'pdf': _replace_pdf}[what])(bid, *args)
-        except Exception as e:  # tell the owner instead of failing silently
-            msg = str(e) if isinstance(e, (LibraryError, ocr.OcrError)) else f'Something went wrong ({e.__class__.__name__}: {e}).'
-            if what == 'make':
-                db.run("UPDATE books SET status = 'error', error = ?, updated = ? WHERE id = ?", (msg[:400], int(time.time()), bid))
-                _set_job(bid, state='error', error=msg)
-            elif what in ('pages', 'pdf'):  # (the book stays as it was: ready)
-                _set_job(bid, state='error', error=msg)
-            else:
-                _set_sample(bid, state='error', error=msg)
+def _execute(what, bid, *args):
+    handlers = {'make': _make, 'sample': _make_sample, 'layouts': _prepare_layouts,
+                'pages': _make_pages, 'pdf': _replace_pdf}
+    handlers[what](bid, *args)
+
+
+def _batches(b, options, indices, build, plan):
+    # Release rendered images between batches, including for large scanned books.
+    for offset in range(0, len(indices), 6):
+        def progress(stage, done, total):
+            _set_job(b['id'], stage=stage, done=offset, total=len(indices))
+        yield from _read(b, options, indices[offset:offset + 6], build, progress, plan)
 
 
 def _prepare_layouts(bid):
@@ -1350,17 +1349,17 @@ def _make(bid):
     else:
         options = _options(b)
         chosen, total = _selection(b, options)
-        progress = lambda stage, done, total: _set_job(bid, stage=stage, done=done, total=total)  # noqa: E731
-        plan = designs.plan(_designs_for(b, options, total))  # (the pages of a design: area by area)
-        read = _read(b, options, chosen, build, progress, plan)
-        pages = [(img, doc) for img, doc, _ in read]
-        unread = [k for k, (_, _, info) in enumerate(read, 1) if info.get('unread')]  # (their number in the book)
-        _set_job(bid, unread=unread)  # (told before the book is ready: the page asks then)
-    if not pages:
+        plan = designs.plan(_designs_for(b, options, total))
+        pages = _batches(b, options, chosen, build, plan)
+    count = len(pages) if b['kind'] == 'text' else len(chosen)
+    if not count:
         raise LibraryError('No pages were found.')
     meta = []
-    for i, (img, doc) in enumerate(pages, 1):
-        _set_job(bid, stage=f'Saving page {i} of {len(pages)}', done=i, total=len(pages))
+    for i, page in enumerate(pages, 1):
+        img, doc = page[:2]
+        if len(page) > 2 and page[2].get('unread'):
+            unread.append(i)
+        _set_job(bid, stage=f'Saving page {i} of {count}', done=i - 1, total=count, unread=unread[:])
         img.save(os.path.join(build, 'pages', f'{i}.webp'), 'WEBP', quality=80, method=4)
         th = img.copy()
         th.thumbnail((240, 2000))
@@ -1368,6 +1367,7 @@ def _make(bid):
         with open(os.path.join(build, 'text', f'{i}.json'), 'w', encoding='utf-8') as f:
             json.dump(doc, f, ensure_ascii=False, separators=(',', ':'))
         meta.append({'n': str(i), 'w': img.width, 'h': img.height, 'words': len(doc['words'])})
+    processing.committing([chosen[k - 1] + 1 for k in unread])
     # Swap in the new pages (corrections belong to the old pages: they go).
     for sub in ('pages', 'thumbs', 'text', 'edits'):
         shutil.rmtree(folder(bid, sub), ignore_errors=True)
@@ -1410,12 +1410,13 @@ def _make_pages(bid, wanted):
     shutil.rmtree(build, ignore_errors=True)
     os.makedirs(build)
     try:
-        progress = lambda stage, done, total: _set_job(bid, stage=stage, done=done, total=total)  # noqa: E731
         plan = designs.plan(_designs_for(b, options, total))
-        read = _read(b, options, indices, build, progress, plan)
-        unread = [chosen.index(i) + 1 for i, (_, _, info) in zip(indices, read) if info.get('unread')]
-        for j, (i, (img, doc, _)) in enumerate(zip(indices, read), 1):
-            k = chosen.index(i) + 1  # (its number in the book)
+        read = _batches(b, options, indices, build, plan)
+        unread, staged = [], []
+        for j, (i, (img, doc, info)) in enumerate(zip(indices, read), 1):
+            k = chosen.index(i) + 1
+            if info.get('unread'):
+                unread.append(k)
             _set_job(bid, stage=f'Saving page {i + 1} ({j} of {len(indices)})', done=j, total=len(indices))
             # The owner's corrections of this page (the reader's text editor): kept in the page made again.
             corrected = None
@@ -1427,23 +1428,24 @@ def _make_pages(bid, wanted):
                                            (was.get('w') or img.width, was.get('h') or img.height))
             except (OSError, ValueError, KeyError, IndexError, TypeError):
                 corrected = None  # (corrections that cannot be read: the page as made)
-            tmp = os.path.join(build, 'page.webp')
-            img.save(tmp, 'WEBP', quality=80, method=4)
-            os.replace(tmp, folder(bid, 'pages', f'{k}.webp'))
+            img.save(os.path.join(build, f'{k}.webp'), 'WEBP', quality=80, method=4)
             th = img.copy()
             th.thumbnail((240, 2000))
-            th.save(tmp, 'WEBP', quality=75)
-            os.replace(tmp, folder(bid, 'thumbs', f'{k}.webp'))
-            tmp = os.path.join(build, 'page.json')
-            with open(tmp, 'w', encoding='utf-8') as f:
+            th.save(os.path.join(build, f'thumb{k}.webp'), 'WEBP', quality=75)
+            with open(os.path.join(build, f'{k}.json'), 'w', encoding='utf-8') as f:
                 json.dump(doc, f, ensure_ascii=False, separators=(',', ':'))
-            os.replace(tmp, folder(bid, 'text', f'{k}.json'))
+            staged.append((i, k, corrected))
+            meta[k - 1] = {'n': str(k), 'w': img.width, 'h': img.height, 'words': len(doc['words'])}
+        processing.committing([chosen[k - 1] + 1 for k in unread])
+        for i, k, corrected in staged:
+            os.replace(os.path.join(build, f'{k}.webp'), folder(bid, 'pages', f'{k}.webp'))
+            os.replace(os.path.join(build, f'thumb{k}.webp'), folder(bid, 'thumbs', f'{k}.webp'))
+            os.replace(os.path.join(build, f'{k}.json'), folder(bid, 'text', f'{k}.json'))
             for old in (folder(bid, 'edits', f'{k}.json'), folder(bid, 'layout-review', f'{i + 1}.json')):
                 if os.path.isfile(old):
                     os.remove(old)
             if corrected:
                 save_edit(bid, k, corrected)
-            meta[k - 1] = {'n': str(k), 'w': img.width, 'h': img.height, 'words': len(doc['words'])}
     finally:
         shutil.rmtree(build, ignore_errors=True)
     size = sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(folder(bid)) for f in fs)

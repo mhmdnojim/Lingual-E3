@@ -53,7 +53,7 @@ export const HELP = {
   'data-tab:search': { d: 'Finds a word or a phrase in the whole book and shows every page that has it.', use: ['Type the word, press Enter, click a result.'] },
   'data-tab:audio': { d: 'The MP3 recordings you made with a natural voice from sentences of the book. Play, rename, download or delete them, or make a new one.', use: ['Press “New audio”, click the sentences (on one page or several), press Create audio.'] },
   'data-scope:public': { d: 'The books everyone can see, shared by their owners and the admins.', use: ['Click a book to open it.'] },
-  'data-scope:mine': { d: 'Your own books, private ones too. Only you (and the site admins) can see a private book.', use: ['Open one, or press “Add a book”.'] },
+  'data-scope:mine': { d: 'Your own books, private ones too. Only you and the site owner can open a private book. Admins can monitor uploads.', use: ['Open one, or press “Add a book”.'] },
   'data-scope:admin': { d: 'The admin page: users, books and reports, giving books to users, plans, statistics and API keys.', use: ['Choose a part at the top.'] },
   // ---- The reading bar and the panel
   'keep-on': { d: 'A book open for 10 seconds is downloaded while you read: the words of all its pages, their pictures, the translations and the sounds. After that its pages open at once, also without internet.', use: ['Leave it on to open books faster.', 'Switch it off to use less data and less space on this device.'] },

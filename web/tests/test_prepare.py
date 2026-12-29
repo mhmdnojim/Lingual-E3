@@ -110,6 +110,9 @@ class Base(unittest.TestCase):
             mock.patch.object(tts, '_speak', self.speak),
             mock.patch.object(tts, '_note', lambda *a: None),
             mock.patch.object(prepare, '_plans', {}),
+            mock.patch.object(prepare, '_paused', set()),
+            mock.patch.object(prepare, '_recent', {}),
+            mock.patch.object(prepare, '_served', {}),
         ]
         for p in patches:
             p.start()
@@ -122,7 +125,7 @@ class Base(unittest.TestCase):
 
     def idle(self):
         end = time.time() + 10
-        while prepare._worker and prepare._worker.is_alive() and time.time() < end:
+        while prepare._workers and time.time() < end:
             time.sleep(0.05)
 
     def translate_paragraphs(self, lang, paragraphs, found, src='en'):
@@ -154,6 +157,81 @@ class Base(unittest.TestCase):
 
 
 class Job(Base):
+    def test_cancel_and_partial_retry_in_center(self):
+        self.book['title'] = 'Book'
+        with mock.patch.object(prepare, '_wake'):
+            prepare.start(self.book, {'langs': ['fr']})
+            prepare.stop(BOOK, cancel=True)
+            self.assertFalse(prepare.dashboard())
+            self.assertEqual(prepare.dashboard(history=True)[0]['state'], 'cancelled')
+            state = prepare._load(BOOK)
+            state.update(state='done', lane='voice')
+            state['steps'][0]['failed'] = 1
+            prepare._save(BOOK, state, live=False)
+            self.assertEqual(prepare.dashboard(history=True)[0]['state'], 'error')
+            self.assertEqual(prepare.dashboard(history=True, redact=True)[0]['stage'], 'Private book')
+            prepare.continue_job(self.book, compact=True)
+            self.assertEqual(prepare.dashboard()[0]['lane'], 'translation')
+            prepare.stop(BOOK, cancel=True)
+
+    def test_queue_restart_keeps_pause_and_priority(self):
+        ids = [BOOK, 'L1111111111', 'L2222222222']
+        books = {key: dict(self.book, id=key, title=key) for key in ids}
+        with mock.patch.object(library, 'get', books.get), mock.patch.object(prepare, '_wake'), \
+                mock.patch.object(prepare, 'plan', return_value=prepare.plan(self.book)), \
+                mock.patch.object(prepare, '_queue', []), mock.patch.object(prepare, '_live', {}):
+            for b in books.values():
+                prepare.start(b, {'langs': ['fr']})
+            prepare.stop(ids[1])
+            prepare.prioritize(ids[2])
+            prepare._live.clear()
+            prepare._queue.clear()
+            prepare._paused.clear()
+            prepare.resume()
+            self.assertEqual([(row['id'], row['state']) for row in prepare.dashboard()],
+                             [(ids[2], 'waiting'), (ids[0], 'waiting'), (ids[1], 'paused')])
+
+    def test_parallel_lanes_priority_and_pause(self):
+        books = {key: dict(self.book, id=key, title=key) for key in
+                 (BOOK, 'L1111111111', 'L2222222222', 'L3333333333')}
+        first, second, third, fourth = books.values()
+        gate = threading.Event()
+        voice = threading.Event()
+        translating = threading.Event()
+        order = []
+
+        def hold_voice(*args):
+            voice.set()
+            gate.wait(5)
+
+        def hold_translation(book, *args):
+            order.append(book['id'])
+            translating.set()
+            gate.wait(5)
+
+        with mock.patch.object(library, 'get', books.get), mock.patch.object(prepare, 'plan', return_value=prepare.plan(first)), \
+                mock.patch.object(prepare, '_voices', hold_voice), mock.patch.object(prepare, '_translations', hold_translation):
+            try:
+                prepare.start(first, {'voices': {'en': ['en-US-AriaNeural']}})
+                self.assertTrue(voice.wait(3))
+                for b in (second, third, fourth):
+                    prepare.start(b, {'langs': ['fr']})
+                self.assertTrue(translating.wait(3))
+                self.assertEqual(order, [second['id']])
+                self.assertEqual({j['lane'] for j in prepare.dashboard() if j['state'] == 'working'}, {'voice', 'translation'})
+                prepare.stop(third['id'])
+                self.assertEqual(prepare.dashboard()[-1]['state'], 'paused')
+                prepare.continue_job(third)
+                self.assertEqual(prepare.dashboard()[-1]['position'], 2)
+                prepare.prioritize(third['id'])
+                self.assertEqual(prepare.dashboard()[-2]['id'], third['id'])
+                self.assertGreater(prepare.dashboard()[-2]['seconds'], 0)
+            finally:
+                gate.set()
+                self.idle()
+            self.assertEqual(order, [second['id'], third['id'], fourth['id']])
+            self.assertEqual(prepare.dashboard(), [])
+
     def test_resume_one_missing_sound_after_restart(self):
         choice = {'langs': ['fr'], 'voices': {'en': ['en-US-AriaNeural']}}
         prepare.start(self.book, choice)
@@ -166,7 +244,7 @@ class Job(Base):
         Path(tts.say_path(key, True)).unlink()
         prepare._save(BOOK, state, live=False)
         self.made.clear()
-        with mock.patch.object(prepare, '_wake'), mock.patch.object(prepare, '_current', 'other'):
+        with mock.patch.object(prepare, '_wake'), mock.patch.object(prepare, '_current', {'voice': 'other'}):
             prepare.resume()
             queued = prepare.start(self.book, choice)
             self.assertEqual(queued['ahead'], 1)
@@ -184,7 +262,7 @@ class Job(Base):
         with mock.patch.object(prepare, '_wake'):
             prepare.start(self.book, choice)
             prepare._queue.remove(BOOK)
-            with mock.patch.object(prepare, '_current', BOOK):
+            with mock.patch.object(prepare, '_current', {'translation': BOOK}):
                 prepare.start(self.book, choice)
                 self.assertNotIn(BOOK, prepare._stop)
                 self.assertNotIn(BOOK, prepare._next)
@@ -392,6 +470,11 @@ class Api(Base):
 
     def test_admin_only_and_kept_at_once(self):
         url = f'/api/books/{BOOK}/prepare'
+        self.assertEqual(self.call('GET', '/api/books/prepare-queue', 'owner')[0], 403)
+        self.assertEqual(self.call('GET', '/api/books/prepare-queue', 'admin')[0], 200)
+        for action in ('priority', 'resume'):
+            self.assertEqual(self.call('POST', url + '/' + action, 'owner')[0], 403)
+            self.assertEqual(self.call('POST', url + '/' + action, 'admin')[0], 409)
         self.assertEqual(self.call('GET', url, 'owner')[0], 403)
         self.assertEqual(self.call('POST', url, 'owner', {'langs': ['fr']})[0], 403)
         status, _h, data = self.call('GET', url, 'admin')

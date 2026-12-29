@@ -69,6 +69,43 @@ try {
 
   // The owner: every account, the roles, finding one.
   await logIn(page, 'boss@example.com');
+  // Simulate losing the connection after the server saved the first 2 MiB.
+  assert.equal((await ann('GET', '/api/admin/processing')).status, 403);
+  const tryUpload = async (interrupt) => page.evaluate(async (drop) => {
+    const { Library } = await import('/web/js/library.js');
+    const form = document.createElement('div');
+    const source = new File(['%PDF', new Uint8Array(2 * 1024 * 1024)], 'upload.pdf');
+    const sent = [];
+    const original = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function send(data) {
+      sent.push(data.size);
+      if (drop && sent.length === 2) { this.onerror(); return; }
+      original.call(this, data);
+    };
+    let complete = false;
+    try {
+      await Library.prototype.add.call({ user: window.aef.library.user, sample: () => { complete = true; } },
+        { kind: 'pdf', title: 'Interrupted book', files: [source], options: {} }, form);
+      return { sent, complete, text: form.textContent };
+    } finally { XMLHttpRequest.prototype.send = original; }
+  }, interrupt);
+  const first = await tryUpload(true);
+  assert.equal(first.complete, false);
+  assert.match(first.text, /Retry/);
+  await page.click('[data-admin-tab="processing"]');
+  const transfer = '.processing-center tr[data-task="upload"]';
+  await page.waitForSelector(transfer);
+  assert.match(await page.$eval(transfer, (e) => e.textContent), /Interrupted book/);
+  await page.click(transfer + ' button');
+  await page.waitForSelector(transfer + '[data-state="paused"]');
+  await page.click(transfer + ' button');
+  await page.waitForSelector(transfer + '[data-state="interrupted"]');
+  await page.click('[data-admin-tab="users"]');
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.users-table tr[data-user]');
+  const second = await tryUpload(false);
+  assert.equal(second.complete, true, second.text);
+  assert.deepEqual(second.sent, [4], 'only the last four bytes were needed');
   const listed = await rows(page);
   assert.equal(listed.length, 3);
   assert.ok(listed.some((t) => /Boss.*You.*Owner/.test(t)), listed.join(' | '));
@@ -162,6 +199,10 @@ try {
   assert.match(text, /owner’s account cannot be changed/);
   assert.equal((await bob('POST', `/api/admin/users/${id.Ann}`, { action: 'make-admin' })).status, 403);
   assert.equal((await bob('POST', `/api/admin/users/${id.Boss}`, { action: 'block' })).status, 403);
+  const privateBook = (await boss('GET', '/api/admin/processing')).data.jobs.find((j) => j.title === 'Interrupted book');
+  assert.equal((await bob('GET', '/api/admin/processing')).status, 200);
+  assert.equal((await bob('POST', '/api/admin/processing', { action: 'settings', settings: { workers: 3 } })).status, 403);
+  assert.equal((await bob('GET', '/api/books/' + privateBook.id)).status, 404);
   const key = await bob('PUT', '/api/picture-ai', { key: 'sk-test' });
   assert.ok(key.status === 403 && /owner/.test(key.data.error), 'only the owner changes the API keys');
   assert.equal((await bob('GET', '/api/admin/services')).status, 403, 'a helper admin: no API page');

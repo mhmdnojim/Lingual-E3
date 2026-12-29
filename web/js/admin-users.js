@@ -151,6 +151,7 @@ export function usersAdmin(o) {
   /** All the books of this account, private ones too: open one (to look at it, correct it), hide or show a shared one, delete it. */
   function booksPart(d) {
     const list = d.bookList || [];
+    const restricted = (b) => !o.me.owner && o.me.id !== d.id && b.visibility !== 'public';
     const doBook = async (b, action, said) => {
       try { await api('POST', `/api/admin/books/${b.id}`, { action }); } catch (err) { toast(err.message); return; }
       toast(said);
@@ -158,16 +159,16 @@ export function usersAdmin(o) {
       open(d.id);
     };
     const rows = list.map((b) => el('tr', { dataset: { book: b.id } },
-      el('td', {}, el('button', { class: 'link-btn', type: 'button', title: 'Open this book', onclick: () => { o.closeDialog(); location.hash = `#/${b.id}/1`; } }, b.title || '(no title)')),
+      el('td', {}, restricted(b) ? b.title : el('button', { class: 'link-btn', type: 'button', title: 'Open this book', onclick: () => { o.closeDialog(); location.hash = `#/${b.id}/1`; } }, b.title || '(no title)')),
       el('td', {}, b.kind),
       el('td', {}, b.status === 'ready' ? (b.visibility === 'public' ? (b.hidden ? 'Shared, hidden' : 'Shared') : 'Private') : b.status),
       el('td', {}, size(b.bytes || 0)),
       el('td', {}, day(b.updated)),
-      el('td', { class: 'admin-acts' },
+      restricted(b) ? el('td', { class: 'hint' }, 'Private') : el('td', { class: 'admin-acts' },
         el('button', { class: 'btn small', type: 'button', onclick: () => { o.closeDialog(); location.hash = `#/${b.id}/1`; } }, 'Open'),
         el('button', { class: 'btn small', type: 'button', title: 'Give a copy of this book to other accounts, or make it public', onclick: async () => {
           const data = await giveBooksLoad();
-          const own = list.map((x) => ({ id: x.id, title: x.title, owner: d.name, visibility: x.visibility, status: x.status }));
+          const own = list.filter((x) => !restricted(x)).map((x) => ({ id: x.id, title: x.title, owner: d.name, visibility: x.visibility, status: x.status }));
           const books = [...own, ...data.books.filter((x) => !own.some((y) => y.id === x.id))];
           o.openDialog(`Give “${b.title}”`, giveBooksPanel({ books, users: data.users, preselect: [b.id] }));
         } }, 'Give…'),
@@ -180,7 +181,7 @@ export function usersAdmin(o) {
       list.length ? el('div', { class: 'table-scroll' }, el('table', { class: 'admin-table' },
         el('thead', {}, el('tr', {}, ...['Book', 'Kind', 'Seen by', 'Size', 'Changed', ''].map((h) => el('th', {}, h)))), el('tbody', {}, ...rows)))
         : el('p', { class: 'hint' }, 'This account has no books.'),
-      el('p', { class: 'hint' }, 'As an admin you can open every book, private ones too, and change it as its owner would.'));
+      el('p', { class: 'hint' }, o.me.owner ? 'Opening another account\u2019s private book is logged.' : 'You can monitor private books in Processing Center.'));
   }
 
   /** Do an action to the account; then its page again (or the list, when it is deleted). */

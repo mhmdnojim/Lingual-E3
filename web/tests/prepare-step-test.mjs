@@ -44,9 +44,20 @@ try {
   await page.evaluateOnNewDocument(() => {
     const real = window.fetch.bind(window);
     window.sentPrepare = [];
+    const queued = { id: 'L1234567890', title: 'Waiting book', lane: 'voice', state: 'waiting', position: 2,
+      done: 20, total: 80, seconds: 180 };
+    window.queueActions = [];
     window.fetch = async (url, options = {}) => {
       const u = String(url), method = (options.method || 'GET').toUpperCase();
       const json = (d) => new Response(JSON.stringify(d), { headers: { 'Content-Type': 'application/json' } });
+      if (u === '/api/books/prepare-queue') return json([queued]);
+      if (u.startsWith('/api/books/L1234567890/prepare/')) {
+        const action = u.split('/').pop();
+        window.queueActions.push([method, action]);
+        queued.state = action === 'stop' ? 'paused' : 'waiting';
+        queued.position = action === 'stop' ? 0 : 1;
+        return json({});
+      }
       if (/\/api\/voices\?lang=en$/.test(u)) return json([{ id: 'en-US-AriaNeural', name: 'Aria', locale: 'en-US', gender: 'Female' },
         { id: 'en-GB-SoniaNeural', name: 'Sonia', locale: 'en-GB', gender: 'Female' }, { id: 'en-US-GuyNeural', name: 'Guy', locale: 'en-US', gender: 'Male' },
         { id: 'windows:Zira', name: 'Zira', locale: 'en-US', provider: 'windows' }]);
@@ -88,6 +99,16 @@ try {
   await page.$eval('.wizard-step[data-step="prepare"] button', (b) => b.click());
   await page.waitForSelector('.wizard-slide[data-step="prepare"]:not([inert]) .prep-langs', { timeout: 15000 });
   const prep = '.wizard-slide[data-step="prepare"]';
+  const button = (key) => prep + ' [data-action="L1234567890-' + key + '"]';
+  await page.waitForSelector(button('priority'));
+  assert.match(await page.$eval(prep + ' .prep-job', (e) => e.textContent), /25%.*3 min/);
+  for (const key of ['priority', 'stop', 'resume']) {
+    await page.waitForSelector(button(key));
+    await page.$eval(button(key), (b) => b.click());
+    await page.waitForSelector(button(key), { hidden: true });
+  }
+  assert.deepEqual(await page.evaluate(() => window.queueActions), ['priority', 'stop', 'resume'].map((k) => ['POST', k]));
+  console.log('PASS: queue progress, priority, pause and resume');
   await sleep(700); // (the page slides in)
   const text = await page.$eval(`${prep} .prep-book`, (e) => e.textContent);
   assert.match(text, /This book: 2 pages with text, \d+ sentences, \d+ different words\./, text);

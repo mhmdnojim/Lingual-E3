@@ -9,7 +9,7 @@ keys): the texts of the pages as js/pagetext.js gives them, a sentence as the re
 (js/main.js sayable), its pieces of one language each (js/speech.js pieces), a word in its sentence as
 the Translation tab's Prepare sends it (js/translation.js wordEntries). tests/test_prepare.py checks this.
 
-One book at a time is made, in the background (a thread); stopped, it goes on where it was when it is
+One translation and one voice job can run together, on different books. A stopped book continues when
 started again (what was made is kept: it is not made twice). The server restarted: it goes on by itself.
 Microsoft's voices said "too many" (HTTP 429): those sounds are not counted as failed; the job waits
 (10, 20, 40, then 60 minutes, the time left shown), goes on one sound at a time, and asks for them
@@ -272,11 +272,61 @@ def counts(b, p=None):
 
 _lock = threading.Lock()
 _queue = []          # book ids waiting
-_current = None      # the book being got ready
+_current = {}        # lane -> active book id
+_paused = set()
 _stop = set()        # books asked to stop
 _next = {}           # book id -> its new state, chosen again while it was being made
 _live = {}           # book id -> its state, while it is being made (or waits)
-_worker = None
+_workers = {}
+_cancel = set()
+_recent = {}
+_served = {}
+
+
+def _remember(bid, state):
+    if state.get('state') in ('done', 'cancelled'):
+        _recent[bid] = state.get('updated', 0)
+        if len(_recent) > 100:
+            del _recent[min(_recent, key=_recent.get)]
+
+
+
+def _lane(state):
+    if state.get('lane'):
+        return state['lane']
+    translations = [s for s in state['steps'] if s['key'].startswith('tr:')]
+    if any(s['done'] < s['total'] or s['failed'] for s in translations):
+        return 'translation'
+    return 'voice' if len(state['steps']) > len(translations) else 'translation'
+
+
+def _waiting(lane):
+    waiting = [bid for bid in _queue if _lane(_live[bid]) == lane]
+    return sorted(waiting, key=lambda k: (not _live[k].get('priority'),
+        _served.get((lane, _live[k].get('owner')), 0) if not _live[k].get('priority') else 0))
+
+
+def _enqueue(bid, state):
+    _paused.discard(bid)
+    _recent.pop(bid, None)
+    state.update(owner=(library.get(bid) or {}).get('owner'), priority=False)
+    state.update(state='waiting', lane=_lane(state), queuedAt=time.time_ns(), stage='Waiting to start…')
+    _save(bid, state)
+    if bid in _queue:
+        _queue.remove(bid)
+    _queue.append(bid)
+
+
+def prioritize(bid):
+    with _lock:
+        if bid not in _queue:
+            raise ValueError('Only waiting books can be moved.')
+        state = _load(bid)
+        state['priority'] = True
+        state['queuedAt'] = min(_live[k]['queuedAt'] for k in _queue) - 1
+        _save(bid, state)
+        _queue.remove(bid)
+        _queue.insert(0, bid)
 
 
 def _language(b):
@@ -371,7 +421,8 @@ def _steps(b, choice, p):
         total = (sum(1 for page in p['pages'] for para in page['paragraphs'] + page['clauses'] for s in para if s.strip())
                  if choice['sentences'] else 0)
         total += (sum(len(page['words']) for page in p['pages']) + len(_alone(p['pages'])) if choice['words'] else 0)
-        steps.append({'key': f'tr:{lang}', 'name': f'Translation into {names.get(lang, lang)}', 'total': total, 'done': 0, 'failed': 0})
+        steps.append({'key': f'tr:{lang}', 'name': f'Translation into {names.get(lang, lang)}', 'total': total,
+                      'seconds': c['translations'] * 3600 / 4000, 'done': 0, 'failed': 0})
     for i, voices in enumerate(_voice_sets(choice)):
         n = (c['sentences'] if choice['sentences'] else 0) + (c['words'] if choice['words'] else 0)
         label = ' + '.join(v.split('-')[-1].replace('Neural', '') for v in voices.values())
@@ -408,30 +459,42 @@ def start(b, raw):
         same = all(previous.get(k) == state[k] for k in ('choice', 'version', 'source'))
         if same and previous.get('state') in ('working', 'waiting', 'stopped', 'error'):
             state['steps'] = previous['steps']
-        if same and (bid in _queue or bid in _next or (bid == _current and bid not in _stop)):
+        if same and (bid in _queue or bid in _next or (bid in _current.values() and bid not in _stop)):
             pass  # Another tab already started this job.
-        elif b['id'] == _current:  # (being made with another choice: it stops, then starts again with this one)
+        elif bid in _current.values():
             _stop.add(b['id'])
             _next[b['id']] = state
         else:
             _stop.discard(b['id'])
-            if b['id'] not in _queue:
-                _queue.append(b['id'])
-            _save(b['id'], state)
+            if same and previous.get('state') == 'stopped':
+                state['lane'] = _lane(previous)
+            _enqueue(bid, state)
         _wake()
     return status(b)
 
 
-def stop(bid):
+def stop(bid, cancel=False):
     with _lock:
         _next.pop(bid, None)
+        if cancel and bid in _current.values():
+            _cancel.add(bid)
+        if cancel and (bid in _queue or bid in _paused):
+            if bid in _queue:
+                _queue.remove(bid)
+            _paused.discard(bid)
+            state = _load(bid)
+            state.update(state='cancelled', stage='Cancelled. Saved work kept.')
+            _save(bid, state, live=False)
+            _remember(bid, state)
+            return
         if bid in _queue:
             _queue.remove(bid)
             state = _load(bid)
             if state:
-                state.update(state='stopped', stage='Stopped.')
+                state.update(state='stopped', stage='Paused. Resume to continue.')
+                _paused.add(bid)
                 _save(bid, state, live=False)
-        if bid == _current:
+        if bid in _current.values():
             _stop.add(bid)
 
 
@@ -455,6 +518,9 @@ def kept_voices(bid):
 def forget(b):
     """Remove the book's sounds from the server (its translations stay: they are small, and shared)."""
     stop(b['id'])
+    with _lock:
+        _recent.pop(b['id'], None)
+        _paused.discard(b['id'])
     try:
         with open(_keys_path(b['id']), encoding='utf-8') as f:
             keys = set(f.read().split())
@@ -473,15 +539,65 @@ def forget(b):
             pass
 
 
+def dashboard(history=False, redact=False):
+    """Compact snapshots only. Polling the queue must not rescan every book's audio."""
+    with _lock:
+        jobs = [(bid, 'pausing' if bid in _stop else 'working', 0) for bid in _current.values()]
+        for lane in ('translation', 'voice'):
+            jobs.extend((bid, 'waiting', i) for i, bid in enumerate(_waiting(lane), 1))
+        jobs.extend((bid, 'paused', 0) for bid in sorted(_paused))
+        if history:
+            jobs.extend((bid, 'done', 0) for bid in _recent if bid not in _current.values() and bid not in _queue)
+        snapshots = [(bid, mode, pos, _load(bid)) for bid, mode, pos in jobs]
+    rows = []
+    for bid, mode, pos, state in snapshots:
+        b = library.get(bid)
+        if not b or not state.get('choice'):
+            continue
+        steps = state['steps']
+        total = sum(s['total'] for s in steps)
+        done = sum(s['done'] for s in steps)
+        left = sum(max(0, s['total'] - s['done']) *
+                   (s.get('seconds', s['total'] * 0.9) / max(1, s['total'])
+                    if s['key'].startswith('tr:') else SECONDS_EACH / SAY_AT_ONCE)
+                   for s in steps)
+        if mode == 'done':
+            mode = 'error' if any(s.get('failed') for s in steps) else state['state']
+        stage = state.get('error') or state.get('stage', '')
+        if redact and b.get('visibility') != 'public':
+            stage = 'Private book'
+        rows.append(dict(updated=state.get('updated'), owner=b.get('owner'), id=bid, title=b['title'], lane=_lane(state), position=pos,
+                         state='error' if state['state'] == 'error' else mode,
+                         stage=stage, done=done, total=total, seconds=round(left)))
+    return rows
+
+
+def continue_job(b, compact=False):
+    with _lock:
+        state = _load(b['id'])
+        if state.get('state') == 'done' and any(s.get('failed') for s in state.get('steps', [])):
+            state.update(state='error', lane='translation' if any(
+                s.get('failed') and s['key'].startswith('tr:') for s in state['steps']) else 'voice')
+        if state.get('state') not in ('stopped', 'error'):
+            raise ValueError('This book is no longer paused. Refresh the queue.')
+        if b['id'] in _current.values():
+            raise ValueError('The book is still pausing. Try again in a moment.')
+        state.update(error='', started=int(time.time()))
+        _enqueue(b['id'], state)
+        _wake()
+    return None if compact else status(b)
+
+
 def status(b):
     bid = b['id']
     with _lock:
         state = dict(_next[bid]) if bid in _next else _load(bid)
-        running = bid == _current or bid in _queue
+        running = bid in _current.values() or bid in _queue
         if bid in _queue:
-            ahead = _queue.index(bid) + int(_current is not None)
+            lane = _lane(state)
+            ahead = _waiting(lane).index(bid) + int(lane in _current)
             state.update(state='waiting', ahead=ahead, stage=(
-                f'Waiting for {ahead} other book{"s" if ahead != 1 else ""}. This book will continue automatically.'
+                f'Waiting for {ahead} other book{"s" if ahead != 1 else ""} in the {lane} queue. This book will continue automatically.'
                 if ahead else 'Checking saved translations and sounds…'))
     if state.get('state') in ('working', 'waiting') and not running:
         state.update(state='stopped', stage='Stopped (the server was restarted). Press Start to go on.')
@@ -502,57 +618,83 @@ def resume():
         names = os.listdir(library.BOOKS)
     except OSError:
         return
-    for bid in names:
-        if _load(bid).get('state') in ('working', 'waiting') and library.get(bid):
-            with _lock:
-                if bid != _current and bid not in _queue:
-                    _queue.append(bid)
     with _lock:
+        for bid in names:
+            if bid in _current.values() or bid in _queue:
+                continue
+            state = _load(bid)
+            if not state.get('choice') or not library.get(bid):
+                continue
+            _remember(bid, state)
+            if state['state'] in ('working', 'waiting'):
+                state.setdefault('owner', library.get(bid).get('owner'))
+                state.setdefault('queuedAt', state.get('started', 0) * 10**9)
+                state['lane'] = _lane(state)
+                _live[bid] = state
+                _queue.append(bid)
+            elif state['state'] in ('stopped', 'error'):
+                _paused.add(bid)
+        _queue.sort(key=lambda k: (_live[k]['state'] != 'working', _live[k]['queuedAt']))
         _wake()
 
 
 def _wake():
-    global _worker
-    if _queue and (_worker is None or not _worker.is_alive()):
-        _worker = threading.Thread(target=_work, name='prepare', daemon=True)
-        _worker.start()
+    for lane in ('translation', 'voice'):
+        if lane not in _workers and _waiting(lane):
+            thread = threading.Thread(target=_work, args=(lane,), name='prepare-' + lane, daemon=True)
+            _workers[lane] = thread
+            thread.start()
 
 
-def _work():
-    global _current, _worker
+def _work(lane):
     while True:
         with _lock:
-            if not _queue:
-                _current = None
-                _worker = None  # A new start can arrive before this thread exits.
+            waiting = _waiting(lane)
+            if not waiting:
+                del _workers[lane]
                 return
-            _current = _queue.pop(0)
-        bid = _current
+            bid = _current[lane] = waiting[0]
+            _queue.remove(bid)
+            state = _load(bid)
+            _served[lane, state.get('owner')] = time.monotonic()
         try:
             b = library.get(bid)
-            state = _load(bid)
             if b and state.get('choice'):
-                try:
-                    _run(b, state)
-                except Exception as e:  # (one book's trouble does not stop the others)
-                    state.update(state='error', error=str(e) if isinstance(e, RuntimeError) else f'{type(e).__name__}: {e}',
-                                 stage='It stopped because of an error.')
-                    _save(bid, state, live=False)
+                _run(b, state, lane)
+            else:
+                state = {}
+        except Exception as e:
+            state.update(state='error', error=str(e) if isinstance(e, RuntimeError) else f'{type(e).__name__}: {e}',
+                         stage='It stopped because of an error.')
+            _save(bid, state, live=False)
         finally:
             with _lock:
+                if state.get('state') == 'waiting' and bid in _stop:
+                    state.update(state='stopped', stage='Paused. Resume to continue.')
+                    _save(bid, state, live=False)
+                if bid in _cancel:
+                    _cancel.discard(bid)
+                    if state.get('state') in ('stopped', 'error'):
+                        state.update(state='cancelled', stage='Cancelled. Saved work kept.')
+                        _save(bid, state, live=False)
+                _remember(bid, state)
                 _stop.discard(bid)
-                _current = None
+                del _current[lane]
                 _live.pop(bid, None)
-                if bid in _next:  # (chosen again while it was being made: started again with the new choice)
-                    _save(bid, _next.pop(bid))
-                    _queue.append(bid)
+                if bid in _next:
+                    _enqueue(bid, _next.pop(bid))
+                elif state.get('state') == 'waiting':
+                    _enqueue(bid, state)
+                elif state.get('state') in ('stopped', 'error'):
+                    _paused.add(bid)
+                _wake()
 
 
 class _Stopped(Exception):
     pass
 
 
-def _run(b, state):
+def _run(b, state, lane):
     bid = b['id']
     p = plan(b)
     choice = state['choice']
@@ -560,6 +702,9 @@ def _run(b, state):
     fresh = _steps(b, choice, p)
     if state.get('version') != version or state.get('source') != _language(b):
         state['steps'] = [dict(step) for step in fresh]
+        if lane == 'voice' and choice['langs']:
+            state.update(state='waiting', lane='translation')
+            return
     state.update(state='working', version=version, source=_language(b), error='', stage='Checking saved work…')
     _save(bid, state)
     last = [0.0]
@@ -574,6 +719,11 @@ def _run(b, state):
     try:
         for index, step in enumerate(fresh):
             kind, _, what = step['key'].partition(':')
+            if kind == 'tr' and lane == 'voice':
+                continue
+            if kind != 'tr' and lane == 'translation':
+                state.update(state='waiting', lane='voice')
+                return
             saved = state['steps'][index]
             if kind == 'tr' and saved['done'] == step['total'] and not saved['failed']:
                 continue

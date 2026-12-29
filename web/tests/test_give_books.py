@@ -34,6 +34,9 @@ class GiveBooks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         isolate(cls)
+        owner = mock.patch.object(library.accounts, 'ADMINS', {'give-boss@example.test'})
+        owner.start()
+        cls.addClassCleanup(owner.stop)
         now = 1000
         for i, (name, admin) in enumerate((('Boss', 1), ('Ann', 0), ('Bob', 0)), start=7900):
             db.run('INSERT INTO users (id, email, name, admin, created) VALUES (?, ?, ?, ?, ?)', (i, f'give-{name}@example.test', name, admin, now))
