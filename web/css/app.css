@@ -533,12 +533,12 @@ body.editing .sline .grip { display: none; }
   margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line);
 }
 #edit-groups { flex: 0 0 100%; min-width: 0; container-type: inline-size; }
-#edit-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; margin: 5px 0; }
-#edit-tabs:has([hidden]) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-@container (min-width: 460px) {
-  #edit-tabs { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+/* The tabs: in one row, sharing its width; six in a narrow panel: two rows of three. */
+#edit-tabs { display: flex; flex-wrap: wrap; gap: 3px; margin: 5px 0; }
+#edit-tabs .layout-tool-tab { flex: 1 1 auto; padding: 6px 6px; min-height: 32px; white-space: nowrap; }
+@container (max-width: 345px) {
+  #edit-tabs:not(:has([hidden])) .layout-tool-tab { flex-basis: 30%; }
 }
-#edit-tabs .layout-tool-tab { padding: 6px 2px; min-height: 32px; }
 #edit-tabs .layout-tool-tab::after { display: none; }
 #edit-panel, #edit-tools, #edit-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 #edit-tools, #edit-bulk { margin: 0; padding: 0; border: none; }
@@ -547,10 +547,20 @@ body.editing .sline .grip { display: none; }
 #edit-panel .tbtn { height: auto; min-height: 30px; white-space: normal; text-align: left; }
 #edit-panel .tbtn[aria-pressed="true"] { border-color: var(--focus); background: var(--surface-3); }
 #edit-guide { color: var(--muted); font-size: 12px; line-height: 1.4; margin-top: 2px; }
-/* A short bottom sheet needs room for the sentences below the controls. */
-#edit-actions { max-height: 60%; overflow-y: auto; }
+/* The correction tools are never squeezed by the sentences below them (a scroll container in the
+   panel's column would shrink to a few pixels); only a very short panel scrolls them. */
+#edit-actions { flex: none; max-height: 60%; overflow-y: auto; }
+#edit-strip { display: contents; }
 :where([data-device="phone"]) #edit-actions { padding: 4px 8px; }
 :where([data-device="phone"]) #edit-panel .tbtn { min-height: 36px; }
+/* Phone: the short sheet keeps its room for the sentences: a tab's buttons are one row that slides sideways. */
+:where([data-device="phone"]) #edit-strip {
+  display: flex; flex: 0 0 100%; min-width: 0; gap: 4px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+}
+:where([data-device="phone"]) #edit-strip::-webkit-scrollbar { display: none; }
+:where([data-device="phone"]) #edit-strip > #edit-tools, :where([data-device="phone"]) #edit-strip > #edit-bulk { flex: none; flex-wrap: nowrap; }
+:where([data-device="phone"]) #edit-strip .tbtn { flex: none; white-space: nowrap; }
+:where([data-device="phone"]) #edit-strip .edit-sel { margin-left: 4px; }
 .edit-sel { margin-left: auto; padding-left: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .edit-status { margin-left: auto; font-size: 12.5px; color: var(--muted); text-align: right; }
 .edit-status.err { color: var(--accent); font-weight: 600; }
