@@ -2460,6 +2460,9 @@ class Handler(SimpleHTTPRequestHandler):
                 tell(at=0)
                 tmp = os.path.join(db.DATA, 'ocr-work', 'regions')
                 os.makedirs(tmp, exist_ok=True)
+                if 'grid' in req:
+                    result = ocr.vocabulary_grid(image.crop((x, y, x1, y1)), req['grid'], tmp)
+                    return tell(doc=result) if stream else self.send_json(result)
                 crop_path = os.path.join(tmp, 'selected-area.png')
                 image.crop((x, y, x1, y1)).save(crop_path)
                 raw = library.read_png(crop_path, language, read, lambda k: tell(at=1 + k), second)

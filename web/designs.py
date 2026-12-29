@@ -393,7 +393,9 @@ def parts(raw, areas):
             mine.setdefault(k, []).append(w)
         for k, ws in mine.items():
             lines[k].append({**ln, 'words': ws})
-    return [(areas[k], {**raw, 'lines': lines[k]}) for k in range(len(areas)) if areas[k]['kind'] != 'skip' and lines[k]]
+    # A corrected area can supply the only text in a region OCR missed entirely.
+    return [(a, {**raw, 'lines': lines[k]}) for k, a in enumerate(areas)
+            if a['kind'] != 'skip' and (lines[k] or a.get('text'))]
 
 
 def without_speakers(lines):

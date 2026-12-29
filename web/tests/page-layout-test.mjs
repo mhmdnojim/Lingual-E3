@@ -75,6 +75,26 @@ try {
   assert.ok(count >= 2, 'Fixture has at least two areas to merge');
   await page.waitForFunction(() => /read using|Showing this page/.test(document.querySelector('.design-controls > .hint[aria-live="polite"]')?.textContent || ''), { timeout: 30000 });
   await sleep(600);
+  await tap('[title="Draw around a vocabulary table to read each entry in row order"]');
+  const picture = await page.$eval('.design-stage svg.framed', e => {
+    const { x, y, width, height } = e.getBoundingClientRect();
+    return { x, y, width, height };
+  });
+  await page.mouse.move(picture.x + picture.width * .1, picture.y + picture.height * .23);
+  await page.mouse.down();
+  await page.mouse.move(picture.x + picture.width * .8, picture.y + picture.height * .33, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForSelector('.vocabulary-grid[open]', { timeout: 3000 });
+  await page.click('.vg-body .btn');
+  await page.waitForSelector('.vg-cells input', { timeout: 30000 });
+  await page.$$eval('.vg-cells input', nodes => nodes.forEach((e, i) => {
+    e.value = ['One', 'Two', 'Three'][i] || '';
+    e.dispatchEvent(new Event('input'));
+  }));
+  await page.click('.vg-footer .primary');
+  assert.equal(await page.$$eval('.design-area', items => items.length), count + 3);
+  await tap('[aria-label="Undo the last layout edit"]');
+  assert.equal(await page.$$eval('.design-area', items => items.length), count);
   await tap('.design-editor .frame[data-k="0"] > rect:first-child');
   await tap('#layout-tab-merge');
   const mergeNext = '[title="Combine the selected area box with the one after it"]';

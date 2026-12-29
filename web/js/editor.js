@@ -5,6 +5,7 @@ import { $, $$, el, icon, toast, forgetJSON, store } from './util.js';
 import { clauseRanges, tokenize, cjkEdge } from './segment.js';
 import { replacePicture } from './pictures.js';
 import { PlayButtons } from './playbuttons.js';
+import { vocabularyGrid, gridBounds } from './vocabulary-grid.js';
 
 const MAX_UNDO = 80;
 
@@ -781,7 +782,7 @@ function autosize(ta) {
 // ---------------------------------------------------------------- The editor panel
 
 const correctionTabs = {
-  read: ['Read', ['read-page', 'ocr'], 'Review the recognized text before replacing the page or an area.'],
+  read: ['Read', ['read-page', 'ocr', 'vocabulary'], 'Use Vocabulary grid for numbered lists. Draw around the words only, leaving out the heading and border.'],
   order: ['Order', ['up', 'down', 'move-click', 'order-areas', 'move-checked'], 'Select a reference sentence, choose Order by reference, then click sentences in order.'],
   merge: ['Merge & split', ['mergePrev', 'mergeNext', 'split', 'split-lines', 'merge-checked', 'merge-selected'], 'Tick sentences to merge in page order, or use Merge in order to choose the sequence.'],
   audio: ['Audio', ['buttons'], 'Add, move or remove playback buttons on this page.'],
@@ -823,6 +824,8 @@ export class TextEditor {
 
   bind() {
     const tabs = $('#edit-tabs');
+    $('#edit-bulk [data-op="ocr"]').after(el('button', { class: 'tbtn', type: 'button', dataset: { op: 'vocabulary' },
+      title: 'Draw around the list and read each cell separately in row order' }, 'Vocabulary grid'));
     for (const [key, [label]] of Object.entries(correctionTabs)) {
       tabs.append(el('button', { type: 'button', id: 'edit-tab-' + key, role: 'tab', class: 'layout-tool-tab',
         'aria-controls': 'edit-panel', dataset: { group: key }, onclick: () => this.switchTools(key) }, label));
@@ -1448,7 +1451,7 @@ export class TextEditor {
   tool(op, btn) {
     if (op === 'merge-checked') { this.mergeTool(); return; }
     if (this.mergeSequence) { toast('Finish the merge or press Esc to cancel it first.'); return; }
-    if (op === 'ocr') { this.startOcr(); return; }
+    if (op === 'ocr' || op === 'vocabulary') { this.startOcr(op === 'vocabulary'); return; }
     if (this.bulkTool(op, btn)) return;
     if (op === 'add-end') {
       this.commitText();
@@ -1560,7 +1563,7 @@ export class TextEditor {
   }
 
   /** Re-read text by area: draw boxes on the page, one after the other, then read them all (readAreas). */
-  startOcr() {
+  startOcr(vocabulary = false) {
     if (!this.allowed()) return;
     if (this.readingAreas) { this.cancelMarking(); this.render(); return; } // (pressed again: cancel)
     if (!this.app.views.length) return;
@@ -1569,7 +1572,7 @@ export class TextEditor {
     this.cancelMarking();
     this.stopPageRead(false);
     this.ocrPreview = null;
-    this.readingAreas = { view: null, sel: this.sel, areas: [] };
+    this.readingAreas = { view: null, sel: this.sel, areas: [], vocabulary };
     document.body.classList.add('marking');
     this.waitForArea(this.readingAreas);
     this.render();
@@ -1599,6 +1602,9 @@ export class TextEditor {
   renderReadingAreas() {
     const { view, areas, base } = this.readingAreas;
     const op = (name, label, cls = '', disabled = false) => el('button', { class: `tbtn ${cls}`, type: 'button', disabled, dataset: { op: name } }, label);
+    if (this.readingAreas.vocabulary) return el('section', { class: 'order-panel read-areas-panel' },
+      el('h4', {}, 'Vocabulary grid'), el('p', {}, 'Draw around the word list, including the numbers. Leave out the title and border.'),
+      op('ocr-cancel', 'Cancel'));
     const words = (r) => (view?.doc ? view.doc.words.filter((w) => inRect({ box: boxOf(w) }, r)).length : 0);
     const found = base ? this.ocrSentences(base).length : 0;
     return el('section', { class: 'order-panel read-areas-panel' },
@@ -1925,6 +1931,33 @@ export class TextEditor {
     this.render();
   }
 
+  readVocabulary(view, rect) {
+    this.cancelMarking();
+    this.render();
+    const language = this.areaLanguages(view.book).lang;
+    const crop = { x: rect.x / view.W, y: rect.y / view.H, w: rect.w / view.W, h: rect.h / view.H };
+    vocabularyGrid({ src: view.img.src, crop, language, label: 'Save to page',
+      read: async (grid) => {
+        const r = await fetch(`/api/ocr-region/${view.book.slug}/${view.page.path}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...rect, language, grid }),
+        });
+        const result = await r.json();
+        if (!r.ok) throw new Error(result.error || 'Could not read the grid.');
+        return result;
+      },
+      apply: (entries, grid) => {
+        if (!this.active || !this.app.views.includes(view)) throw new Error('The page has changed. Select the words again.');
+        const areas = entries.map(({ text, indices }) => {
+          const box = gridBounds(rect, grid, indices);
+          const words = layoutInBox(tokenize(text), box, box.h, 0);
+          if (grid.rtl) for (const word of words) word.box[0] = box.x * 2 + box.w - word.box[0] - word.box[2];
+          return { rect: box, blocks: [[words]] };
+        });
+        this.run('replaceAreas', { areas }, { view, bi: 0, si: 0 });
+      },
+    });
+  }
+
   /** Wait for the next area of o (ordering, or the areas to read again), on the page of the first one. */
   waitForArea(o) {
     for (const view of this.app.views) {
@@ -1934,6 +1967,7 @@ export class TextEditor {
       if (o.view && view !== o.view) continue;
       view.startMarking((rect) => {
         if (this.ordering !== o && this.readingAreas !== o) return;
+        if (rect && o.vocabulary) { this.readVocabulary(view, rect); return; }
         if (rect) { o.view = view; o.areas.push(rect); }
         this.waitForArea(o);
         this.render();
@@ -2532,7 +2566,8 @@ export class TextEditor {
     this.showTools();
     buttons.setAttribute('aria-pressed', String(!!this.playButtons));
     $('#edit-bulk [data-op="order-areas"]').setAttribute('aria-pressed', String(!!this.ordering));
-    $$('[data-op="ocr"]').forEach((b) => b.setAttribute('aria-pressed', String(!!this.readingAreas)));
+    $$('[data-op="ocr"]').forEach((b) => b.setAttribute('aria-pressed', String(!!this.readingAreas && !this.readingAreas.vocabulary)));
+    $('#edit-bulk [data-op="vocabulary"]').setAttribute('aria-pressed', String(!!this.readingAreas?.vocabulary));
   }
 
   renderOcrPreview() {

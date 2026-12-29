@@ -1251,6 +1251,8 @@ def review_layout_area(b, n, area):
             raise OSError('Could not create a unique OCR temporary folder.')
         try:
             crop = source.crop((x0, y0, x1, y1))
+            if 'grid' in area:
+                return ocr.vocabulary_grid(crop, area['grid'], build)
             raw = _ocr([crop], build, options, lambda *_: None)[0]
             sentence_doc, _ = _doc(raw, options, img=crop)
         finally:

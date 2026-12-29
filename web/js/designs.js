@@ -6,6 +6,7 @@
 // provide starting suggestions only; edits made here are saved to the page being edited.
 import { el, icon, store, toast } from './util.js';
 import { speech } from './speech.js';
+import { vocabularyGrid, gridBounds } from './vocabulary-grid.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 function svg(tag, attrs = {}, ...children) {
@@ -226,7 +227,7 @@ export function framed(src, areas, label = '') {
  */
 export function designEditor({ info, picture, fallbackPicture = null, pageKey = null, first, onSave, onCancel, onPage,
   aiInfo = null, built = () => false, mediaPanel = null, onNewAudio = null, onAnalyze, onReadArea = null, onReplacePicture = null, onLoadButtons = null, onChangeButton = null, onBeforeSave = null,
-  dictationLanguage = 'en-US', rtlBook = false, onSentences = null,
+  dictationLanguage = 'en-US', pageLanguage = 'en', rtlBook = false, onSentences = null,
   // steps: the guide of the steps of a book (a node, shown above the editor); finishLabel(): the text of the last
   // button; onFinished: what that button does (default: onCancel); onApplyPage(n, designs, pageAreas, report): a page
   // opened that had no saved boxes is read, then its boxes are saved by themselves (the page is not made again).
@@ -841,6 +842,34 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     status.textContent = on ? 'Drag a box around text to read it again (text that is missing, badly read, or new). Draw as many boxes as you need, then press Read boxes.' : '';
     renderAll();
   };
+  function readVocabulary(rect) {
+    const n = at, d = mine();
+    rereadDraw = false;
+    status.textContent = '';
+    vocabularyGrid({ src: loaded.get(n)?.picture || picture(n), crop: rect, language: pageLanguage,
+      label: 'Use in layout', read: grid => onReadArea(n, { ...rect, grid }),
+      apply: (entries, grid) => {
+        if (at !== n || mine() !== d || !node.isConnected) throw new Error('The page changed. Draw the grid again.');
+        const boxes = entries.map(({ text, indices }) => ({ ...gridBounds(rect, grid, indices), kind: 'paragraph', text }));
+        if (boxes.some(a => a.w < .004 || a.h < .004)) throw new Error('The cells are too small. Try fewer rows or columns.');
+        const covered = coveredAreas(d.areas, rect).filter(a => boxes.some(b =>
+          a.x + a.w / 2 >= b.x && a.x + a.w / 2 <= b.x + b.w && a.y + a.h / 2 >= b.y && a.y + a.h / 2 <= b.y + b.h));
+        if (d.areas.length - covered.length + boxes.length > 200) throw new Error('This would exceed 200 areas. Try one sentence per row.');
+        remember();
+        if (covered.length) {
+          sel = d.areas.indexOf(covered[0]);
+          d.areas = d.areas.filter(a => !covered.includes(a));
+          d.areas.splice(sel, 0, ...boxes);
+        } else {
+          sel = insertByPosition(d.areas, boxes[0], rtlBook);
+          d.areas.splice(sel + 1, 0, ...boxes.slice(1));
+        }
+        sentenceMergeOrder = []; focusSelectionPending = true;
+        status.textContent = boxes.length + ' vocabulary boxes in reading order. Press Apply changes to save them.';
+        renderAll();
+      },
+    });
+  }
   const recognitionClass = () => window.SpeechRecognition || window.webkitSpeechRecognition;
   function stopDictation() {
     const was = dictating;
@@ -1528,8 +1557,13 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       items.push(readButton());
       items.push(action(eraseDraw ? 'Stop deleting' : 'Draw to delete', () => setEraseDraw(!eraseDraw), 'trash', { pressed: eraseDraw,
         title: 'Drag over boxes or lines on the page to delete them: whole boxes go, a part of a box is cut out of it' }));
-      items.push(action(rereadDraw ? `Stop drawing boxes (${rereadBoxes.length})` : 'Draw boxes to read', () => setRereadDraw(!rereadDraw), 'select-area', {
-        pressed: rereadDraw, disabled: rereadingArea || !onReadArea,
+      items.push(action(rereadDraw === 'grid' ? 'Cancel grid' : 'Vocabulary grid', () => {
+        setRereadDraw(rereadDraw === 'grid' ? false : 'grid');
+        if (rereadDraw) status.textContent = 'Draw around the word list, including numbers. Leave out the title and border.';
+      }, 'select-area', { pressed: rereadDraw === 'grid', disabled: rereadingArea || !onReadArea || !!rereadBoxes.length,
+        title: 'Draw around a vocabulary table to read each entry in row order' }));
+      items.push(action(rereadDraw === true ? `Stop drawing boxes (${rereadBoxes.length})` : 'Draw boxes to read', () => setRereadDraw(rereadDraw !== true), 'select-area', {
+        pressed: rereadDraw === true, disabled: rereadingArea || !onReadArea,
         title: 'Drag boxes around text on the page (missing, badly read or new), then read them all with OCR and check what was found' }));
       items.push(action(findingMissing ? 'Looking…' : 'Find text the page is missing', findMissing, 'select-area', {
         disabled: findingMissing || rereadingArea || !onReadArea,
@@ -2607,6 +2641,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
       } else if (special === 'erase') {
         eraseRect(rect);
       } else if (special === 'reread') {
+        if (rereadDraw === 'grid') { readVocabulary(rect); renderAll(); return; }
         rereadBoxes.push(rect);
         status.textContent = `${rereadBoxes.length} box${rereadBoxes.length === 1 ? '' : 'es'} drawn. Draw another, or press Read ${rereadBoxes.length === 1 ? 'box' : 'boxes'} (OCR).`;
       } else if (special === 'order') {

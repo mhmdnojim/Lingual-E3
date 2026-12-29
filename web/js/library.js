@@ -1621,7 +1621,7 @@ export class Library {
         Object.assign(serverAreas, structuredClone(put));
         return put;
       },
-      info, first: n, pageKey: book.id, aiInfo, dictationLanguage: DICTATION[options?.language] || 'en-US', rtlBook: ['ar', 'fa', 'ur', 'he'].includes(options?.language),
+      info, first: n, pageKey: book.id, aiInfo, pageLanguage: options?.language, dictationLanguage: DICTATION[options?.language] || 'en-US', rtlBook: ['ar', 'fa', 'ur', 'he'].includes(options?.language),
       // small: the strip of pages under the page (a finished book's thumbnails: about 15 KB, not the page's 250 KB).
       picture: (k, small = false) => book.status === 'ready' ? `/lib/${book.id}/${small ? 'thumbs' : 'pages'}/${k}.webp?v=${version(k)}` : `/lib/${book.id}/designs/${k}.webp?v=${info.token}`,
       fallbackPicture: (k) => book.status === 'ready' ? `/lib/${book.id}/designs/${k}.webp?v=${info.token}` : `/lib/${book.id}/pages/${k}.webp`,

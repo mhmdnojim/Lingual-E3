@@ -22,6 +22,12 @@ try {
   await page.setRequestInterception(true);
   page.on('request', (req) => {
     if (!req.url().includes('/api/ocr-region/')) { req.continue().catch(() => {}); return; }
+    const grid = JSON.parse(req.postData()).grid;
+    if (grid) {
+      const cells = Array.from({ length: grid.rows * grid.cols }, (_, i) => ({ number: 21 + i, text: ['笔记', '', '必须', '边'][i] || '' }));
+      req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ cells }) }).catch(() => {});
+      return;
+    }
     if (byArea) {
       const { x, y, w, h } = JSON.parse(req.postData()), mid = (r) => [r.x + r.w / 2, r.y + r.h / 2];
       const [cx, cy] = mid({ x, y, w, h });
@@ -37,6 +43,46 @@ try {
   await page.click('#edit-tab-read');
   await sleep(300);
   const made = await sentences();
+  const drawGrid = async () => {
+    await page.click('#edit-bulk [data-op="vocabulary"]');
+    const box = await page.$eval('.page .mark-layer', e => {
+      const { x, y, width } = e.getBoundingClientRect();
+      return { x, y, width };
+    });
+    await page.mouse.move(box.x + box.width * .2, box.y + 55);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * .8, box.y + 180, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForSelector('.vocabulary-grid[open]', { timeout: 3000 });
+    await page.select('.vocabulary-grid select', 'zh-Hans');
+    await page.$$eval('.vg-controls input[type="number"]', fields => fields.slice(0, 2).forEach(e => {
+      e.value = '2'; e.dispatchEvent(new Event('change'));
+    }));
+    await page.click('.vg-body .btn');
+    await page.waitForSelector('.vg-empty[aria-label="Word 22"]', { timeout: 3000 });
+  };
+  await drawGrid();
+  await page.type('.vg-empty', 'Test');
+  await page.click('.vg-footer .primary');
+  await saved();
+  const result = await sentences();
+  assert.deepEqual(result.filter(t => ['笔记', 'Test', '必须', '边'].includes(t)), ['笔记', 'Test', '必须', '边']);
+  await page.click('#edit-undo');
+  await sleep(400);
+  assert.deepEqual(await sentences(), made);
+  await drawGrid();
+  await page.$$eval('.vg-controls input[type=checkbox]', c => { c[1].click(); c[2].click(); });
+  assert.equal(await page.$eval('.vg-footer .primary', e => e.disabled), true);
+  await page.type('.vg-empty', 'Test');
+  await page.click('.vg-footer .primary');
+  await saved();
+  const grouped = (await sentences()).filter(t => t.includes('笔记') || t.includes('必须'));
+  assert.equal(grouped.length, 2);
+  assert.match(grouped[0], /21.*笔记.*22.*Test/);
+  assert.match(grouped[1], /23.*必须.*24.*边/);
+  await page.click('#edit-undo');
+  await sleep(400);
+  assert.deepEqual(await sentences(), made);
   // Sentences in the middle of a paragraph, with no other words in their area (the first one: k).
   const alone = (middle = true) => page.evaluate((middle) => {
     const doc = window.aef.views[0].doc, out = [];

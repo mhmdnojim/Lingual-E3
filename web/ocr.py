@@ -206,14 +206,14 @@ def _tesseract_pages(pngs, code, page_done=None, page_read=None):
     return out
 
 
-def _tesseract(png, language='eng', alone=True):
+def _tesseract(png, language='eng', alone=True, psm='3'):
     """One page. alone: Tesseract may use all its threads (else one: other pages are read beside it)."""
     best = _best_args(language)
     env = None if alone else {**os.environ, 'OMP_THREAD_LIMIT': '1'}
     r = None
     if best:
         try:
-            r = subprocess.run(['tesseract', png, 'stdout', '-l', language, *best, '--psm', '3', 'tsv'],
+            r = subprocess.run(['tesseract', png, 'stdout', '-l', language, *best, '--psm', psm, 'tsv'],
                                capture_output=True, timeout=BEST_SECONDS, env=env)
         except subprocess.TimeoutExpired:
             r = None  # (too slow with the accurate models, e.g. a big photo: the standard ones are much faster)
@@ -222,7 +222,7 @@ def _tesseract(png, language='eng', alone=True):
                 r = None  # (a model the accurate folder lacks, e.g. chi_sim_vert for vertical text: the standard models read it)
     if r is None:
         try:
-            r = subprocess.run(['tesseract', png, 'stdout', '-l', language, '--psm', '3', 'tsv'],
+            r = subprocess.run(['tesseract', png, 'stdout', '-l', language, '--psm', psm, 'tsv'],
                                capture_output=True, timeout=PLAIN_SECONDS, env=env)
         except subprocess.TimeoutExpired:
             return {'w': 0, 'h': 0, 'angle': 0, 'lines': [], 'unread': 'timeout'}
@@ -267,6 +267,76 @@ def small_print(png, language='eng', timeout=300):
     return [{'t': row['text'].strip(), 'x': int(row['left']), 'y': int(row['top']), 'w': int(row['width']), 'h': int(row['height'])}
             for row in csv.DictReader(io.StringIO('\n'.join(rows[start:])), delimiter='\t', quoting=csv.QUOTE_NONE)
             if row.get('level') == '5' and (row.get('text') or '').strip() and float(row.get('conf') or -1) >= 0]
+
+
+def _vocabulary_text(text, language):
+    """Keep the chosen script only. A printed index is separate from what will be spoken."""
+    import unicodedata
+    text = unicodedata.normalize('NFKC', text).strip()
+    prefix = re.match(r'^\s*(\d{1,5})\s*[.、:)\-]?\s*', text)
+    number = int(prefix[1]) if prefix else None
+    if prefix:
+        text = text[prefix.end():]
+    if language.startswith('zh'):
+        text = ''.join(re.findall(r'[\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323af]', text))
+    elif language == 'ar':
+        text = ' '.join(re.findall(r'[\u0620-\u065f\u066e-\u06d3\u06fa-\u06fc]+', text))
+    else:
+        # Discard pronunciation notes and whole syllables with vowel tone marks.
+        text = re.sub(r'\([^)]*\)|\[[^]]*\]', '', text)
+        text = ' '.join(t for t in text.split() if re.fullmatch(r"[a-zA-Z]+(?:['’-][a-zA-Z]+)*", t))
+    return {'text': text, 'number': number}
+
+
+def vocabulary_grid(image, grid, folder):
+    """Lay out each cell on its own scan line. Map by position, never by OCR result count."""
+    from PIL import Image, ImageOps
+    if not isinstance(grid, dict):
+        raise OcrError('Choose a valid vocabulary grid.')
+    rows, cols, lang = (grid.get(k) for k in ('rows', 'cols', 'language'))
+    if (type(rows) is not int or type(cols) is not int or not 1 <= rows <= 40 or not 1 <= cols <= 12
+            or rows * cols > 100 or lang not in ('zh-Hans', 'zh-Hant', 'en', 'ar')):
+        raise OcrError('Choose a supported language and up to 100 cells.')
+    width, height = image.size
+    if width < cols * 10 or height < rows * 7:
+        raise OcrError('Draw a larger box or reduce the number of rows or columns.')
+    if lang not in installed() and lang not in installed(again=True):
+        raise OcrError(f'OCR for {LANGUAGES[lang][0]} is unavailable on this server.')
+    cells = []
+    for r in range(rows):
+        for i in range(cols):
+            c = cols - i - 1 if grid.get('rtl') is True else i
+            cell = image.crop((round(c * width / cols), round(r * height / rows),
+                               round((c + 1) * width / cols), round((r + 1) * height / rows))).convert('L')
+            cell = ImageOps.autocontrast(cell)
+            # Small print needs enlargement. Keep the same scale on both axes.
+            scale = min(80 / cell.height, 1000 / cell.width, 6)
+            cells.append(cell.resize((max(1, round(cell.width * scale)), max(1, round(cell.height * scale))),
+                                     Image.Resampling.LANCZOS))
+    pitch = 96
+    result = [{'text': '', 'number': None} for _ in cells]
+    path = os.path.join(folder, 'vocabulary.png')
+    for first in range(0, len(cells), 30):
+        group = cells[first:first + 30]
+        strip = Image.new('L', (max(c.width for c in group) + 32, pitch * len(group)), 255)
+        for j, cell in enumerate(group):
+            strip.paste(cell, (16, j * pitch + (pitch - cell.height) // 2))
+        strip.save(path)
+        if engine() == 'tesseract':
+            raw = _tesseract(path, LANGUAGES[lang][1], alone=False, psm='6')
+        else:
+            raw = read_pages([path], lang)[0]
+        by_cell = [[] for _ in group]
+        for line in raw['lines']:
+            for word in line['words']:
+                j = int((word['y'] + word['h'] / 2) // pitch)
+                if 0 <= j < len(group):
+                    by_cell[j].append(word)
+        for j, words in enumerate(by_cell):
+            if lang != 'ar':
+                words.sort(key=lambda w: w['x'])
+            result[first + j] = _vocabulary_text(' '.join(w['t'] for w in words), lang)
+    return {'cells': result}
 
 
 def _windows(pngs, language='en-US'):
