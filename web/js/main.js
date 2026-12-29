@@ -794,6 +794,12 @@ class App {
       $('#text-view').replaceChildren(el('div', { class: 'empty' }, 'Loading text…'));
       if (this.audio.asset) this.markPlaying(this.audio.asset, !this.audio.audio.paused);
       this.preload();
+      // The side panel's tab used last (Text, Script, Search, My audio): again when the first book is opened.
+      if (!this.panelTabShown) {
+        this.panelTabShown = true;
+        const tab = store.get('panelTab', 'text');
+        if (tab !== 'text' && !this.editor.active) this.showTab(tab);
+      }
     }
     this.updateToolbar(true);
     this.recordings.syncPageOfflineVoice();
@@ -1513,6 +1519,8 @@ class App {
   }
 
   showTab(name) {
+    if (!$(`.panel [role=tab][data-tab="${name}"]`)) name = 'text';
+    store.set('panelTab', name); // (the first book opened next time shows this tab again)
     $$('.panel [role=tab][data-tab]').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === name)));
     $$('.panel .tab-body').forEach((b) => { b.hidden = b.dataset.tab !== name; });
     this.recordings?.setCoverageVisible(name === 'audio');
@@ -1764,11 +1772,18 @@ class App {
   bindDrawer() {
     $('#btn-pages').addEventListener('click', () => this.setDrawer($('#drawer').hidden));
     $('#drawer-close').addEventListener('click', () => this.setDrawer(false));
+    // Its tabs (Pages, Contents, Resources): the one used last is open again.
+    const select = (name) => {
+      $$('#drawer [role=tab]').forEach((x) => x.setAttribute('aria-selected', String(x.dataset.dtab === name)));
+      $$('#drawer .drawer-body').forEach((b) => { b.hidden = b.dataset.dtab !== name; });
+    };
     $$('#drawer [role=tab]').forEach((t) => t.addEventListener('click', () => {
-      $$('#drawer [role=tab]').forEach((x) => x.setAttribute('aria-selected', String(x === t)));
-      $$('#drawer .drawer-body').forEach((b) => { b.hidden = b.dataset.dtab !== t.dataset.dtab; });
+      select(t.dataset.dtab);
+      store.set('drawerTab', t.dataset.dtab);
       if (t.dataset.dtab === 'contents') this.contents.show();
     }));
+    const last = store.get('drawerTab', 'pages');
+    if (last !== 'pages' && $(`#drawer [role=tab][data-dtab="${last}"]`)) select(last); // (Contents: drawn when the list is opened)
   }
 
   /** The disc's resources (PDF and PowerPoint files) in the page list's second tab. */

@@ -150,6 +150,7 @@ import accounts
 import admin_users
 import auth
 import branches
+import cards
 import db
 import devices
 import ids
@@ -192,6 +193,7 @@ LEVELS = os.environ.get('AEF_LEVELS_FILE') or os.path.join(WEB, 'levels.json')  
 EDITS = os.environ.get('AEF_EDITS_DIR') or os.path.join(WEB, 'edits')  # corrections of the disc's books
 RANGE = re.compile(r'bytes=(\d*)-(\d*)$')
 API_TEXT = re.compile(rf'^/api/text/({ids.BOOK})/({ids.PAGE})$')
+API_CARDS = re.compile(rf'^/api/cards/({ids.BOOK})$')  # a book's flashcards, built once from its pages (cards.py)
 API_OCR_REGION = re.compile(rf'^/api/ocr-region/({ids.BOOK})/({ids.PAGE})$')
 API_AI_READ = re.compile(rf'^/api/ai-read/({ids.BOOK})/({ids.PAGE})$')  # an area of a page read by the AI (shown to be checked)
 API_SEARCH = re.compile(rf'^/api/search/({ids.BOOK})$')
@@ -335,6 +337,11 @@ def disc():
 def disc_book(bid):
     d = disc()
     return next((b for b in d['books'] if b['id'] == bid), None) if d else None
+
+
+def cards_path(book):
+    """Where a book's flashcards are kept (cards.py): in a library book's folder, or with the disc's corrections."""
+    return library.folder(book, 'cards.json') if ids.LIBRARY_BOOK_RE.match(book) else os.path.join(EDITS, book, 'cards.json')
 
 
 def disc_by_slug(slug):
@@ -1723,6 +1730,11 @@ class Handler(SimpleHTTPRequestHandler):
             return self.get_library(path, query)
         if path == '/api/words':
             return self.words_api('GET', path)
+        m = API_CARDS.match(path)
+        if m:  # (the same for everyone who may read the book)
+            if not self.book_access(m.group(1)):
+                return self.send_json({'error': 'This book does not exist, or is not shared.'}, 404)
+            return self.send_json(cards.load(cards_path(m.group(1))))
         m = API_TEXT.match(path)
         if m:
             book, page = m.groups()
@@ -2661,6 +2673,17 @@ class Handler(SimpleHTTPRequestHandler):
             return self.change_links('PUT', path)
         if API_WORD.match(path):
             return self.words_api('PUT', path)
+        m = API_CARDS.match(path)
+        if m:  # (built from the book by its owner or an admin: replaces those built before)
+            if not self.book_access(m.group(1), write=True):
+                return self.need_account() if not self.user() else self.denied()
+            body = self.read_body(16 * 1024 * 1024)
+            if body is None:
+                return None
+            try:
+                return self.send_json(cards.save(cards_path(m.group(1)), body))
+            except ValueError as e:
+                return self.send_json({'error': str(e)}, 400)
         m = API_REC.match(path)
         if m:
             folder = self.rec_dir()

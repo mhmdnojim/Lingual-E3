@@ -257,7 +257,8 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
     areaReview = null, sentenceMergeOrder = [], activeSentenceId = null, speechRun = 0;
   // Audio tab: the ▶ tapped on the page ({ n: its page, src, x, y }): Delete, Backspace or its red × remove it.
   let chosenButton = null;
-  let activeToolTab = 'read';
+  const TOOL_TABS = ['read', 'order', 'merge', 'audio', 'pictures', 'text'];
+  let activeToolTab = TOOL_TABS.includes(store.get('layout-tool-tab')) ? store.get('layout-tool-tab') : 'read'; // (the tab used last)
   // Audio tab: playMode: a click on a sentence reads from it; audioPick: sentences chosen for a new audio ({ ids, anchor, host }).
   let playMode = false, audioPick = null;
   // Audio tab: its parts opened or closed by the owner ({ buttons, files, read }: kept while the tab is drawn again);
@@ -397,6 +398,7 @@ export function designEditor({ info, picture, fallbackPicture = null, pageKey = 
         const previousTab = activeToolTab;
         if (previousTab !== key) stopSpeech();
         activeToolTab = key;
+        store.set('layout-tool-tab', key);
         if (key !== 'order') {
           if (previousTab === 'order' || areaDrawing || areaOrderMode) status.textContent = '';
           areaDrawing = false; areaOrderMode = false; areaOrderCursor = null; orderRun = false;

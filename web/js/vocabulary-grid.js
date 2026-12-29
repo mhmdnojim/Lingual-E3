@@ -1,4 +1,4 @@
-import { el } from './util.js';
+import { el, icon, store } from './util.js';
 
 // Both editors use the same cell indices for the picture, the review and the final reading order.
 export function gridBounds(rect, grid, indices) {
@@ -16,17 +16,24 @@ function firstNumber(cells) {
   return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] || 1;
 }
 
+// The window reads the grid by itself when it opens (with the rows, columns and choices of the last grid: the
+// same table on the next page) and again when they are changed; then the words are checked and saved.
 export function vocabularyGrid({ src, crop, language, read, apply, label }) {
   const dialog = el('dialog', { class: 'dialog vocabulary-grid', 'aria-label': 'Vocabulary grid' });
   const number = (value, max) => el('input', { class: 'input', type: 'number', value, required: true, min: 1, max });
-  const rows = number(4, 40), cols = number(5, 12), first = number(1, 99999);
+  const last = store.get('vocabularyGrid', null) || {};
+  const shape = (v, max, fallback) => (Number.isInteger(v) && v >= 1 && v <= max ? v : fallback);
+  const rows = number(shape(last.rows, 40, 4), 40), cols = number(shape(last.cols, 12, 5), 12), first = number(1, 99999);
   const lang = el('select', { class: 'select' }, ...[['zh-Hans', 'Simplified Chinese'], ['zh-Hant', 'Traditional Chinese'],
     ['en', 'English'], ['ar', 'Arabic']].map(([value, name]) => el('option', { value }, name)));
-  lang.value = language;
+  lang.value = last.languages?.[language] || language; // (the language last chosen for a book in this language)
+  if (!lang.value) lang.value = language;
   if (!lang.value) lang.value = 'en';
   const rtl = el('input', { type: 'checkbox', checked: lang.value === 'ar' });
-  const numbered = el('input', { type: 'checkbox' });
-  const lineMode = el('input', { type: 'checkbox' });
+  const numbered = el('input', { type: 'checkbox', checked: !!last.numbered });
+  const lineMode = el('input', { type: 'checkbox', checked: !!last.lineMode });
+  const keep = () => store.set('vocabularyGrid', { rows: Number(rows.value), cols: Number(cols.value),
+    numbered: numbered.checked, lineMode: lineMode.checked, languages: { ...last.languages, [language || 'en']: lang.value } });
   const field = (name, control) => el('label', { class: 'field' }, name, control);
   const check = (control, name) => el('label', { class: 'check' }, control, name);
   const button = (name, onclick, cls = '') => el('button', { type: 'button', class: 'btn small ' + cls, onclick }, name);
@@ -43,23 +50,30 @@ export function vocabularyGrid({ src, crop, language, read, apply, label }) {
   source.append(img, guides);
   const message = el('div', { class: 'hint', role: 'status' });
   const list = el('div', { class: 'vg-cells' });
-  const start = button('Read grid with OCR', recognize);
+  const start = el('button', { type: 'button', class: 'btn small vg-read', onclick: () => recognize(),
+    title: 'Read the grid again with OCR (after a change of the rows, columns or language it is read again by itself)',
+    html: icon('transcribe') + 'Read grid again' });
   const copy = button('Copy list', async () => {
     try {
       await navigator.clipboard.writeText(collect().map(entry => entry.text).join('\n'));
       message.textContent = 'Copied the list in reading order.';
     } catch { message.textContent = 'Allow clipboard access to copy the list.'; }
   });
-  const save = button(label, () => {
-    const entries = collect();
-    if (!entries.length || save.disabled) return;
-    try {
-      apply(entries, grid);
-      dialog.close();
-    } catch (err) { message.textContent = err.message; }
-  }, 'primary');
+  const save = el('button', { type: 'button', class: 'btn small primary vg-save', title: 'Save the words in the cells (blank cells are skipped)',
+    onclick: () => {
+      const entries = collect();
+      if (!entries.length || save.disabled) return;
+      try {
+        apply(entries, grid);
+        keep();
+        dialog.close();
+      } catch (err) { message.textContent = err.message; }
+    } });
+  save.innerHTML = icon('save');
+  save.append(label);
   const controls = [rows, cols, lang, rtl];
   let grid, inputs = [], modified = false, firstEdited = false;
+  let reading = 0, again = 0; // reading: the number of the reading under way (a newer one makes it out of date); again: its timer
   const collect = () => {
     const results = [];
     inputs.forEach(({ input }, index) => {
@@ -103,31 +117,37 @@ export function vocabularyGrid({ src, crop, language, read, apply, label }) {
     list.replaceChildren(...inputs.map(x => x.node));
     refresh();
   }
+  const gridValid = () => rows.checkValidity() && cols.checkValidity() && grid.rows * grid.cols <= 100;
   function configure() {
+    clearTimeout(again);
+    reading++; // (a reading of the grid before is out of date)
     grid = { rows: Number(rows.value), cols: Number(cols.value), language: lang.value, rtl: rtl.checked };
-    const valid = rows.checkValidity() && cols.checkValidity() && grid.rows * grid.cols <= 100;
+    const valid = gridValid();
     start.disabled = !valid;
     guides.style.backgroundSize = (100 / grid.cols) + '% ' + (100 / grid.rows) + '%';
-    message.textContent = valid ? 'Check the grid lines, then read. Use 1 row and 1 column for one missed word.' : 'Choose up to 40 rows, 12 columns and 100 cells.';
+    message.textContent = valid ? 'Reading each cell in row order… If the blue lines do not fit the grid, change the rows or columns: it is read again. Use 1 row and 1 column for one missed word.'
+      : 'Choose up to 40 rows, 12 columns and 100 cells.';
     show([]);
+    return valid;
   }
-  async function recognize() {
-    if (start.disabled || (modified && !confirm('Replace your corrections with a new reading?'))) return;
+  async function recognize(ask = true) {
+    clearTimeout(again);
+    if (!grid || !gridValid()) return;
+    if (ask && modified && !confirm('Replace your corrections with a new reading?')) return;
     modified = false;
-    controls.forEach(c => { c.disabled = true; });
+    const id = ++reading, g = grid;
     start.disabled = true;
     show([]);
-    message.textContent = 'Reading each cell in row order…';
+    message.textContent = 'Reading each cell in row order… If the blue lines do not fit the grid, change the rows or columns: it is read again.';
     let result, error;
     try {
-      result = await read(grid);
-      if (result?.cells?.length !== grid.rows * grid.cols) throw new Error('The server needs the vocabulary grid update.');
+      result = await read(g);
+      if (result?.cells?.length !== g.rows * g.cols) throw new Error('The server needs the vocabulary grid update.');
     } catch (err) { error = err.message; }
-    if (!dialog.open) return;
-    controls.forEach(c => { c.disabled = false; });
+    if (id !== reading || !dialog.open) return; // (the grid was changed meanwhile: that reading goes on)
     start.disabled = false;
     if (error) {
-      show(Array.from({ length: grid.rows * grid.cols }, () => ({ text: '' })));
+      show(Array.from({ length: g.rows * g.cols }, () => ({ text: '' })));
       message.textContent = error + ' You can fill in the cells manually.';
     } else {
       if (!firstEdited) first.value = firstNumber(result.cells);
@@ -140,23 +160,27 @@ export function vocabularyGrid({ src, crop, language, read, apply, label }) {
     }
     if (c === lang) rtl.checked = lang.value === 'ar';
     modified = false;
-    configure();
+    if (configure()) {
+      keep();
+      again = setTimeout(() => recognize(false), 600); // (read again by itself: a few clicks on the arrows of a number make one reading)
+    }
   };
   first.oninput = () => { firstEdited = true; refresh(); };
-  numbered.onchange = lineMode.onchange = refresh;
+  numbered.onchange = lineMode.onchange = () => { keep(); refresh(); };
   dialog.append(el('div', { class: 'dialog-head' }, el('h2', {}, 'Vocabulary grid'),
     button('Cancel', () => dialog.close())),
   el('div', { class: 'vg-body' },
     el('div', { class: 'vg-controls' }, field('Language', lang), field('Rows', rows), field('Columns', cols),
-      check(rtl, 'Right to left'), start),
+      check(rtl, 'Right to left'), el('span', { class: 'vg-actions' }, start, save)),
     source,
     el('div', { class: 'vg-controls' }, field('First number', first), check(numbered, 'Include numbers'),
       check(lineMode, 'Read each row as one sentence')),
     message, list),
-  el('div', { class: 'vg-controls vg-footer' }, el('small', {}, 'Replaces text in the selected cells. Undo is available.'), copy, save));
+  el('div', { class: 'vg-controls vg-footer' }, el('small', {}, 'Replaces text in the selected cells. Undo is available.'), copy));
   dialog.addEventListener('keydown', e => e.stopPropagation());
-  dialog.onclose = () => dialog.remove();
+  dialog.onclose = () => { clearTimeout(again); reading++; dialog.remove(); };
   document.body.append(dialog);
-  configure();
+  const ready = configure();
   dialog.showModal();
+  if (ready) recognize(false); // (read at once: often only Save is left to press)
 }

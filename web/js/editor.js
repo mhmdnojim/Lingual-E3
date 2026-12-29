@@ -896,6 +896,7 @@ export class TextEditor {
       this.render();
     }
     this.toolGroup = key;
+    store.set('editToolGroup', key); // (correction mode opens on it the next time)
     this.showTools();
     if (this.sel) this.showSelection(false, false);
   }
@@ -956,8 +957,11 @@ export class TextEditor {
     this.editingText = false;
     const selectFirst = ['edit', 'split', 'mergePrev', 'mergeNext', 'merge-checked', 'move-click', 'add'].includes(initialTool);
     this.pendingTool = selectFirst ? initialTool : null;
+    // The tab of the tool asked for (from the page layouts), or else the tab used last.
+    const lastTab = store.get('editToolGroup', 'text');
     this.toolGroup = initialTool === 'merge-area' ? 'merge' :
-      Object.keys(correctionTabs).find(key => correctionTabs[key][1].includes(initialTool)) || 'text';
+      Object.keys(correctionTabs).find(key => correctionTabs[key][1].includes(initialTool))
+      || (Object.hasOwn(correctionTabs, lastTab) ? lastTab : 'text');
     this.sel = selectFirst ? null : focus ? this.selAt(focus.view, focus.w) : null;
     this.render();
     this.showSelection(false, false);

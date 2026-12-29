@@ -85,13 +85,15 @@ try {
   await page.mouse.move(picture.x + picture.width * .8, picture.y + picture.height * .33, { steps: 8 });
   await page.mouse.up();
   await page.waitForSelector('.vocabulary-grid[open]', { timeout: 3000 });
-  await page.click('.vg-body .btn');
+  // Read at once, with no button pressed; Save beside Read grid again, at the top.
+  assert.ok(await page.$('.vg-controls .vg-actions .vg-read + .vg-save'), 'Save beside Read grid again, at the top');
+  assert.equal(await page.$('.vg-footer .vg-save'), null, 'no Save at the bottom');
   await page.waitForSelector('.vg-cells input', { timeout: 30000 });
   await page.$$eval('.vg-cells input', nodes => nodes.forEach((e, i) => {
     e.value = ['One', 'Two', 'Three'][i] || '';
     e.dispatchEvent(new Event('input'));
   }));
-  await page.click('.vg-footer .primary');
+  await page.click('.vocabulary-grid .vg-save');
   assert.equal(await page.$$eval('.design-area', items => items.length), count + 3);
   await tap('[aria-label="Undo the last layout edit"]');
   assert.equal(await page.$$eval('.design-area', items => items.length), count);
@@ -155,6 +157,7 @@ try {
   await sleep(800);
   await page.$eval('#btn-layout', (b) => b.click());
   await page.waitForSelector('.design-editor');
+  assert.equal(await page.$eval('.layout-tool-tab[aria-selected="true"]', (e) => e.id), 'layout-tab-order', 'opened again on the tab used last (Order)');
   // (an admin: the book's steps above, to reach "Translations & voices"; others: the layouts alone, see prepare-step-test)
   assert.ok(await page.$eval('.wizard-steps', (e) => /Translations & voices/.test(e.textContent)).catch(() => false),
     'an admin: a finished book’s page layouts have the book’s steps above them (Translations & voices)');

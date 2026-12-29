@@ -58,12 +58,12 @@ try {
     await page.$$eval('.vg-controls input[type="number"]', fields => fields.slice(0, 2).forEach(e => {
       e.value = '2'; e.dispatchEvent(new Event('change'));
     }));
-    await page.click('.vg-body .btn');
-    await page.waitForSelector('.vg-empty[aria-label="Word 22"]', { timeout: 3000 });
+    // (no Read button pressed: a change of the grid reads it again by itself)
+    await page.waitForSelector('.vg-empty[aria-label="Word 22"]', { timeout: 10000 });
   };
   await drawGrid();
   await page.type('.vg-empty', 'Test');
-  await page.click('.vg-footer .primary');
+  await page.click('.vocabulary-grid .vg-save');
   await saved();
   const result = await sentences();
   assert.deepEqual(await page.evaluate(() => {
@@ -76,9 +76,9 @@ try {
   assert.deepEqual(await sentences(), made);
   await drawGrid();
   await page.$$eval('.vg-controls input[type=checkbox]', c => { c[1].click(); c[2].click(); });
-  assert.equal(await page.$eval('.vg-footer .primary', e => e.disabled), true);
+  assert.equal(await page.$eval('.vocabulary-grid .vg-save', e => e.disabled), true);
   await page.type('.vg-empty', 'Test');
-  await page.click('.vg-footer .primary');
+  await page.click('.vocabulary-grid .vg-save');
   await saved();
   const grouped = (await sentences()).filter(t => t.includes('笔记') || t.includes('必须'));
   assert.equal(grouped.length, 2);

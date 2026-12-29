@@ -162,6 +162,15 @@ After a PDF or photos are uploaded, the book is made in steps, in one window:
   is made without that page's words, and step 3 names the page. To read it again: Check the pages →
   that page → Read tab → **Read this page only**.
 
+**Flashcards.** When the book is ready, its owner (or an admin) opens the book, presses the
+**Flashcards** button (C) and then **Build the flashcards from the book**. The app reads every page
+once and makes the new words and new sentences of each unit and lesson. If a lesson has no printed
+word list, it uses the words of its text that no earlier lesson had. The cards are kept on the server
+in the book's folder (`/var/lib/lingua-books/books/<book>/cards.json`), so they are part of the backup, and everyone who can
+open the book gets the same cards, with nothing to build. After correcting pages or the Contents,
+build them again: ⚙ in the Flashcards window → **Build again from the book**. Each reader's own
+"I knew it" answers stay in their own browser.
+
 ---
 
 ## 7. Move the website to a new server
