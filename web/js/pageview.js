@@ -143,9 +143,10 @@ export class PageView {
   }
 
   /**
-   * Correction mode → Play buttons (js/playbuttons.js): the page's audio and video buttons are
-   * dragged to another place (hooks.moved(view, a, x, y)) and taken away by their ×
-   * (hooks.removed(view, a)), instead of playing. hooks null: as usual.
+   * Correction mode → Audio (js/playbuttons.js): the page's audio and video buttons show the name of
+   * their file above them, are chosen by a click (hooks.selected(view, a)), dragged to another place
+   * (hooks.moved(view, a, x, y)) and taken away by their × (hooks.removed(view, a)), instead of
+   * playing. hooks null: as usual.
    */
   editHotspots(hooks) {
     this.hsEdit = hooks;
@@ -227,12 +228,14 @@ export class PageView {
         e.stopPropagation();
         if (this.hsEdit) { // (changed by hand: they do not play)
           if (e.target.closest('.hs-x')) this.hsEdit.removed(this, a);
+          else this.hsEdit.selected?.(this, a);
           return;
         }
         this.hooks.onHotspot(this, a, b);
       });
       if (this.hsEdit && (a.t === 'audio' || a.t === 'video')) {
-        b.append(el('span', { class: 'hs-x', title: 'Take this button away from the page', 'aria-label': `Take the button of ${a.title} away` }, '×'));
+        b.append(el('span', { class: 'hs-name', 'aria-hidden': 'true' }, a.title || ''),
+          el('span', { class: 'hs-x', title: 'Take this button away from the page', 'aria-label': `Take the button of ${a.title} away` }, '×'));
         this.dragHotspot(b, a);
       }
       this.buttons.set(a, b);

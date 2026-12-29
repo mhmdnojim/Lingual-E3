@@ -355,6 +355,15 @@ body.editing .hs-editing .hotspots { display: block; }
 .pb-kind { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--hs-audio); color: #fff; }
 .pb-kind .i { width: 14px; height: 14px; }
 .pb-names { min-width: 0; overflow-wrap: anywhere; }
+.pb-item.selected { background: color-mix(in srgb, var(--focus) 16%, transparent); box-shadow: inset 0 0 0 2px var(--focus); }
+/* Correction mode → Audio: the name of each button's file above it; the button chosen (a click) marked. */
+.hs-name {
+  position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); max-width: 180px; overflow: hidden; text-overflow: ellipsis;
+  padding: 1px 6px; border-radius: 5px; background: rgba(17, 24, 39, .85); color: #fff; font-size: 11px; font-weight: 600; line-height: 1.5;
+  white-space: nowrap; pointer-events: none;
+}
+.hs-editing .hs.hs-selected { outline: 3px solid var(--focus); outline-offset: 3px; z-index: 2; }
+.hs.hs-selected .hs-name { background: var(--focus); }
 /* Correction mode → Audio: the book's recordings in place of the sentences (js/playbuttons.js). */
 body.pb-on .tab-body[data-tab="text"] :is(#text-view, .panel-foot), body.pb-on #edit-sel { display: none; }
 body.pb-on #edit-actions { max-height: none; overflow: visible; } /* (the list: as tall as the panel lets it be, by js) */

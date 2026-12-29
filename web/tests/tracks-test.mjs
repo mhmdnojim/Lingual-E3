@@ -77,6 +77,14 @@ try {
   assert.equal(await page.$eval('#text-view', (e) => getComputedStyle(e).display), 'none', 'no sentences in the Audio tab');
   await page.waitForFunction(() => document.querySelectorAll('#pb-bar .pb-item').length === 3, { timeout: 5000 });
   assert.deepEqual(await titles(), ['Track 9.99', 'Track 1.26', 'Track 1.27'], 'the recordings, those on no page first');
+  // A search: the name or number itself first (5: "5. 爸爸", then "50. 北京", then "195. 公园").
+  const ranked = await page.evaluate(async () => {
+    const { rank } = await import('/web/js/playbuttons.js');
+    return ['195. 公园', '205. 广告', '5. 爸爸', '50. 北京', 'Track 1.26'].map((t) => [t, rank({ title: t, name: `${t}.mp3` }, '5')]);
+  });
+  assert.deepEqual(ranked, [['195. 公园', 2], ['205. 广告', 2], ['5. 爸爸', 0], ['50. 北京', 1], ['Track 1.26', null]]);
+  // Each button: the name of its file above it.
+  assert.deepEqual(await page.$$eval('.page .hs-audio .hs-name', (n) => n.map((x) => x.textContent).sort()), ['Track 1.26', 'Track 1.27']);
   const add = '#pb-bar [data-role=pb-add]';
   const inSight = () => page.evaluate((sel) => {
     const r = document.querySelector(sel)?.getBoundingClientRect(), panel = document.querySelector('.tab-body[data-tab="text"]').getBoundingClientRect();
@@ -131,6 +139,35 @@ try {
   // Placed again (as after adding more files): what was changed by hand stays.
   await api('POST', `/api/books/${book.id}/tracks/place`);
   assert.deepEqual((await now()).map((a) => [a.title, a.x, a.y]).sort(), [['Track 1.26', after.x, after.y], ['Track 9.99', put.x, put.y]]);
+  // A click on a button: chosen, its file marked and focused in the list (the search hiding it cleared); Delete takes it away.
+  const search = '#pb-bar .pb-chooser input[type=search]';
+  await page.$eval(search, (e) => { e.value = '1.26'; e.dispatchEvent(new Event('input')); });
+  const at = await page.evaluate(() => { // (a real click with the mouse: pressed and let go, not moved)
+    const r = [...document.querySelectorAll('.page .hs-audio')].find((b) => b.title === 'Track 9.99').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await page.mouse.click(at.x, at.y);
+  await page.waitForFunction(() => document.querySelector('.page .hs-audio.hs-selected')?.title === 'Track 9.99'
+    && document.querySelector('#pb-bar .pb-item.selected b')?.textContent === 'Track 9.99', { timeout: 5000 });
+  assert.equal(await page.$eval(search, (e) => e.value), '', 'the search cleared');
+  assert.equal(await page.evaluate(() => document.activeElement?.querySelector('b')?.textContent), 'Track 9.99', 'its file focused');
+  assert.match(await page.$eval('#pb-bar .pb-status', (e) => e.textContent), /Chosen: “Track 9\.99”/);
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/audio-selected.png' });
+  await page.keyboard.press('Delete');
+  await page.waitForFunction(() => document.querySelectorAll('.page .hs-audio').length === 1, { timeout: 5000 });
+  assert.deepEqual((await now()).map((a) => a.title), ['Track 1.26'], 'Delete: that button, never a sentence');
+  // A click on a recording, no new button waiting: its button in the middle of the page at once.
+  await page.evaluate(() => [...document.querySelectorAll('#pb-bar .pb-item')].find((b) => b.querySelector('b').textContent === 'Track 9.99').click());
+  await page.waitForFunction(() => document.querySelectorAll('.page .hs-audio').length === 2, { timeout: 5000 });
+  const again = (await now()).find((a) => a.title === 'Track 9.99');
+  assert.ok(again && Math.abs(again.x - look.W * 0.5) < 60, `in the middle: ${JSON.stringify(again)}`);
+  // Backspace typed in the search only takes letters away, never a button.
+  await page.focus(search);
+  await page.keyboard.type('12');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await sleep(300);
+  assert.equal(await page.$$eval('.page .hs-audio', (n) => n.length), 2, 'Backspace in the search: no button taken away');
   // A new button, a double click on it: the panel to choose its recording (or a file from this device).
   await page.evaluate(() => { document.querySelector('#pb-bar .pb-chooser input[type=search]').value = ''; document.querySelector('#pb-bar .pb-chooser input[type=search]').dispatchEvent(new Event('input')); });
   await page.click(add);

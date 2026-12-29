@@ -1,6 +1,7 @@
 // Correction mode → Audio (a library book's, by its owner: web/library.py add_button, move_button,
 // remove_button). The tab is the tool: the page's audio and video buttons are dragged to another place
-// (one that covers the number) and taken away (one put in a wrong place: its ×). Under the tools, the
+// (one that covers the number) and taken away (one put in a wrong place: its ×, or chosen by a click and
+// Delete). Each shows the name of its file above it; a click on one shows its file in the list. Under the tools, the
 // book's recordings (the files uploaded) take the place of the sentences. Add a play button puts a new
 // button in the middle of the page in sight; it waits for its recording: a click on one in the list, or
 // a double click on the button (a panel: the recordings, or a file from this device). A click on a
@@ -26,6 +27,21 @@ const upload = (url, file) => fetch(url, { method: 'PUT', body: file }).then(asy
 });
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+const fileOf = (src) => decodeURIComponent(String(src || '').split('/').pop()); // (a button's address: …/migration-media/<file>)
+
+/**
+ * How well a recording answers a search (lower first): its name or number itself (5 → "5. 爸爸", not
+ * "195. 公园"), then a word of its name that begins so, then the name has it somewhere; null: not at all.
+ */
+export function rank(it, q) {
+  if (!q) return 0;
+  const text = `${it.title} ${it.name}`.toLowerCase();
+  if (!text.includes(q)) return null;
+  const words = text.split(/[\s_\-—–,;:()[\]]+/u).map((w) => w.replace(/[.。、]+$/u, '')).filter(Boolean);
+  if (words.includes(q) || it.title.toLowerCase() === q) return 0;
+  if (words.some((w) => w.startsWith(q))) return 1;
+  return 2;
+}
 
 /** The part of the screen where a node can be seen: its scrolling boxes, the window, not under the panel. */
 function inSight(node) {
@@ -53,13 +69,15 @@ export class PlayButtons {
     this.error = '';
     this.note = ''; // (said for a moment: uploading…)
     this.pending = null; // {view, x, y, el, layer}: a new button waiting for its recording
+    this.selected = null; // {view, src, title}: the button chosen on the page (a click): Delete takes it away
     this.lists = new Set(); // the lists of recordings shown (the panel's, the chooser's): drawn again when they change
     this.hooks = {
       moved: (view, a, x, y) => this.change(view, 'PUT', { src: a.src, from: [a.x, a.y], x, y }, 'Moved.'),
       removed: (view, a) => {
         if (!confirm(`Take the button of “${a.title}” away from this page? (The recording stays in the book.)`)) return;
-        this.change(view, 'DELETE', `?src=${encodeURIComponent(a.src)}&x=${a.x}&y=${a.y}`, 'Taken away.').then(() => this.load());
+        this.remove(view, a);
       },
+      selected: (view, a) => this.select(view, a),
     };
     document.body.classList.add('pb-on');
     this.attach();
@@ -73,6 +91,8 @@ export class PlayButtons {
   attach() {
     for (const view of this.app.views) if (view.hsEdit !== this.hooks) view.editHotspots(this.hooks);
     if (this.pending && !this.app.views.includes(this.pending.view)) this.dropPending(); // (its page is not shown any more)
+    if (this.selected && !this.app.views.includes(this.selected.view)) this.selected = null;
+    this.paintSelected();
   }
 
   stop() {
@@ -86,12 +106,61 @@ export class PlayButtons {
     this.lists.clear();
   }
 
-  /** Esc: the new button waiting for its recording is taken away (true); else false. */
+  /** Esc: the new button waiting for its recording is taken away, or the button chosen is not any more (true); else false. */
   escape() {
-    if (!this.pending) return false;
-    this.dropPending();
+    if (this.pending) this.dropPending();
+    else if (this.selected) { this.selected = null; this.paintSelected(); this.refreshLists(); } else return false;
     this.editor.render();
     return true;
+  }
+
+  // ---------- The button chosen on the page ----------
+
+  /** A click on a button: chosen (Delete takes it away); its file shown in the list. */
+  select(view, a) {
+    this.selected = { view, src: a.src, title: a.title };
+    this.paintSelected();
+    this.refreshLists();
+    this.editor.render();
+    this.showInList(fileOf(a.src));
+  }
+
+  /** The button chosen is marked on its page (also after the page's buttons are drawn again). */
+  paintSelected() {
+    const sel = this.selected;
+    for (const view of this.app.views) {
+      for (const [a, b] of view.buttons || []) b.classList.toggle('hs-selected', !!sel && view === sel.view && a.src === sel.src);
+    }
+  }
+
+  /** The file in the list of the panel: in sight (the search cleared if it hides it), and focused. */
+  showInList(file) {
+    const entry = this.panel?.list;
+    if (!entry) return;
+    let row = entry.row(file);
+    if (!row && entry.find.value) { entry.find.value = ''; entry.draw(); row = entry.row(file); }
+    if (!row) { toast('Its file is not in the list of this book’s recordings.'); return; }
+    const list = row.parentElement;
+    const top = row.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+    list.scrollTo({ top: Math.max(0, top - list.clientHeight / 2 + row.offsetHeight / 2), behavior: 'smooth' });
+    row.focus({ preventScroll: true });
+  }
+
+  /** Delete (or Backspace): the new button waiting, or the button chosen, taken away. */
+  deleteKey() {
+    if (this.pending) { this.dropPending(); this.editor.render(); return; }
+    const sel = this.selected;
+    const a = sel && (sel.view.page.a || []).find((x) => x.src === sel.src);
+    if (!a) { toast('Click a play button on the page first; then Delete takes it away.'); return; }
+    this.selected = null;
+    this.remove(sel.view, a, `Taken away: “${a.title}”. Click it in the list to put it on the page again.`);
+  }
+
+  async remove(view, a, said = 'Taken away.') {
+    if (this.selected?.src === a.src && this.selected.view === view) this.selected = null;
+    await this.change(view, 'DELETE', `?src=${encodeURIComponent(a.src)}&x=${a.x}&y=${a.y}`, said);
+    this.editor.render();
+    this.load();
   }
 
   /** A button moved, taken away or put: the server keeps it; the page shows the buttons it has now. */
@@ -100,11 +169,13 @@ export class PlayButtons {
     try {
       const d = method === 'DELETE' ? await api(method, url + body) : await api(method, url, body);
       view.setHotspots(d.buttons);
+      this.paintSelected();
       toast(said);
       return true;
     } catch (err) {
       toast(err.message);
       view.setHotspots(view.page.a || []); // (back where it was)
+      this.paintSelected();
       return false;
     }
   }
@@ -132,9 +203,10 @@ export class PlayButtons {
     const p = this.panel;
     p.add.setAttribute('aria-pressed', String(!!this.pending));
     p.status.textContent = this.note || (this.pending
-      ? 'The new button (dashed) is in the middle of the page. Choose its recording in the list below, or double-click the button. Drag it where it goes. Esc takes it away.'
-      : 'Or click a recording below: its button goes in the middle of the page. Drag a button where it goes; its × takes it away from the page.');
-    p.status.classList.toggle('now', !!this.pending);
+      ? 'The new button (dashed) is in the middle of the page. Choose its recording in the list below, or double-click the button. Drag it where it goes. Delete or Esc takes it away.'
+      : this.selected ? `Chosen: “${this.selected.title}” (its file is marked in the list). Drag it where it goes; Delete takes it away from the page.`
+        : 'Or click a recording below: its button goes in the middle of the page. Click a button on the page to find its file; drag it where it goes; Delete (or its ×) takes it away.');
+    p.status.classList.toggle('now', !!(this.pending || this.selected));
     requestAnimationFrame(() => this.fitList());
   }
 
@@ -168,9 +240,12 @@ export class PlayButtons {
     const draw = () => {
       if (this.items === null) { list.replaceChildren(el('p', { class: 'hint' }, 'Loading the recordings…')); return; }
       const q = find.value.trim().toLowerCase();
-      const shown = this.items.filter((it) => !q || `${it.title} ${it.name}`.toLowerCase().includes(q));
+      const mine = this.selected ? fileOf(this.selected.src) : '';
+      const shown = this.items.map((it, k) => ({ it, k, r: rank(it, q) })).filter((x) => x.r !== null)
+        .sort((x, y) => x.r - y.r || x.k - y.k).map((x) => x.it); // (the name itself first; else as listed)
       list.replaceChildren(...(shown.length ? shown.slice(0, 300).map((it) => {
-        const b = el('button', { type: 'button', class: `pb-item${it.placed ? '' : ' unplaced'}`, role: 'option',
+        const b = el('button', { type: 'button', class: `pb-item${it.placed ? '' : ' unplaced'}${it.file === mine ? ' selected' : ''}`, role: 'option',
+          'aria-selected': String(it.file === mine), dataset: { file: it.file },
           title: this.pending ? `The new button plays “${it.title}”` : `Put the button of “${it.title}” in the middle of the page` },
         el('span', { class: 'pb-kind', html: icon(it.kind === 'video' ? 'video' : 'headphones') }),
         el('span', { class: 'pb-names' }, el('b', {}, it.title), ' ', el('small', {}, it.placed ? it.name : `${it.name} — on no page yet`)));
@@ -179,7 +254,7 @@ export class PlayButtons {
       }) : [el('p', { class: 'hint' }, this.error || (this.items.length ? 'None is called so.' : 'This book has no recordings yet: Upload from this device…'))]));
     };
     find.addEventListener('input', draw);
-    const entry = { root, draw };
+    const entry = { root, draw, find, row: (file) => [...list.children].find((b) => b.dataset.file === file) || null };
     this.lists.add(entry);
     draw();
     return entry;

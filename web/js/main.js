@@ -2066,6 +2066,8 @@ class App {
       if (this.editor.active) {
         if (!e.ctrlKey && !e.metaKey && !e.altKey) {
           if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); this.editor.step(e.key === 'ArrowDown' ? 1 : -1); return; }
+          // (the Audio tab: Delete takes the play button chosen on the page away, never a sentence)
+          if ((e.key === 'Delete' || e.key === 'Backspace') && this.editor.playButtons) { e.preventDefault(); this.editor.playButtons.deleteKey(); return; }
           if (e.key === 'Delete' && this.editor.anyChecked()) { e.preventDefault(); this.editor.tool('delete-checked'); return; }
           if (e.key === 'Delete' && this.editor.sel) { e.preventDefault(); this.editor.tool('delete'); return; }
           // Enter: split the sentence before the words marked (Split).

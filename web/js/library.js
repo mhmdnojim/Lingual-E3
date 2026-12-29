@@ -18,6 +18,9 @@ import { servicesAdmin } from './admin-services.js';
 import { statsAdmin } from './admin-stats.js';
 import { mountGoogleButton } from './google-auth.js';
 
+/** May its PDF be replaced by a better copy (a finished PDF book this user may change)? */
+const canReplacePdf = (b) => !!b && b.kind === 'pdf' && b.status === 'ready' && !!b.canEdit && !b.disc;
+
 /** The library's dialogs (adding a book, settings, names, accounts …) stay open when the page outside them is clicked. */
 const openDialog = (title, body) => showDialog(title, body, null, { keep: true });
 
@@ -827,6 +830,7 @@ export class Library {
       ...(item.kind === 'branch' ? [['New sub-branch…', 'plus', () => this.branchDialog(f)],
         ['New parent branch…', 'merge-up', () => this.parentDialog(f)], null, ['Delete…', 'trash', () => this.deleteBranch(f)]]
         : [own && !b.disc ? ['Settings and sharing…', 'sliders', () => this.settings(own)] : null,
+          canReplacePdf(own) ? ['Replace the PDF with a better copy…', 'file', () => this.betterPdf(own)] : null,
           ...this.shareRows(own, b),
           b.disc && this.me.disc ? ['Scripts of its audio and video…', 'transcribe', () => this.discScripts(b)] : null, null,
           b.link ? ['Delete this copy', 'trash', () => this.removeLink(item)] : b.disc ? null : ['Delete the book…', 'trash', () => this.remove(b)]]),
@@ -1782,7 +1786,8 @@ export class Library {
   wizardAt(index, node, title) {
     if (!this.wiz?.open) {
       this.wiz = new Wizard(title || 'Add a book', { hidden: this.mayPrepare ? [] : ['prepare'] });
-      this.wiz.canGo = (i) => this.wiz.filled(i) || (this.wiz.ctx?.book.status === 'ready' && i >= STEP.media);
+      this.wiz.canGo = (i) => this.wiz.filled(i) || (this.wiz.ctx?.book.status === 'ready' && i >= STEP.media)
+        || (i === STEP.file && canReplacePdf(this.wiz.ctx?.book)); // (a finished PDF book: its file, replaced by a better copy)
       this.wiz.onGo = (i) => this.wizardGoto(i);
       // (closed while the book is being built: the server goes on; My books shows how far it is)
       this.wiz.onClose = () => { if (this.building) toast('The book goes on being built on the server. My books shows how far it is; open it there when it is ready.', 8000); };
@@ -1803,8 +1808,10 @@ export class Library {
   wizardGoto(i) {
     const w = this.wiz;
     if (!w?.open) return;
+    if (i === STEP.layout && w.stale?.delete(i)) { this.editLayouts(w.ctx.book, w.ctx.options); return; } // (new pictures of the pages)
     if (w.filled(i)) { w.show(i); return; }
     if (w.ctx?.book.status !== 'ready') return;
+    if (i === STEP.file) { if (canReplacePdf(w.ctx.book)) this.wizardFile(); return; }
     if (i === STEP.media) this.wizardMedia(); else if (i === STEP.voice) this.wizardVoice();
     else if (i === STEP.prepare) this.wizardPrepare(); else if (i === STEP.done) this.wizardDone();
   }
@@ -1881,6 +1888,16 @@ export class Library {
           again ? el('button', { class: 'btn primary', type: 'button', dataset: { act: 'again' }, onclick: again }, 'Try again') : null);
       },
     };
+  }
+
+  /** Step 1 of a finished PDF book (from its page layouts): its file, which a clearer copy of it can replace. */
+  wizardFile() {
+    const w = this.wiz, { book } = w.ctx;
+    const box = this.betterPdfBox(book, { done: () => { (w.stale ??= new Set()).add(STEP.layout); this.changed(book.id); } });
+    w.put(STEP.file, wizardPage({ title: 'The file',
+      text: `“${book.title}” is made from a PDF. You can put a clearer copy of the same PDF in its place; then press Next to see the new pages.`,
+      content: [box], next: () => this.wizardGoto(STEP.layout), nextLabel: 'Next: check the pages' }));
+    w.show(STEP.file);
   }
 
   /** Step 4: the audio and video of the book (the recordings that go with its pages). */
@@ -2261,8 +2278,14 @@ export class Library {
    * A finished book's PDF replaced by a better copy of the same book (a clearer scan, the same pages):
    * only the pictures of its pages are drawn again, as big as before — its text and corrections, play
    * buttons, scripts, layouts and the pictures replaced stay as they are (server: library.replace_pdf).
+   * In the book's Settings, in its menu in My books (betterPdf: a dialog), and in step 1 of its steps.
    */
-  betterPdfBox(b) {
+  betterPdf(b) {
+    openDialog(`Replace the PDF: ${b.title}`, el('div', { class: 'lib-form better-pdf-dialog' },
+      this.betterPdfBox(b, { done: () => { if (this.isOpen) this.render(); } })));
+  }
+
+  betterPdfBox(b, { done = null } = {}) {
     const input = el('input', { type: 'file', accept: 'application/pdf,.pdf', hidden: true });
     const bar = el('div', { class: 'rec-progress', hidden: true }, el('div'));
     const say = el('p', { class: 'hint', 'aria-live': 'polite' },
@@ -2297,6 +2320,7 @@ Every page’s picture is drawn again from it. Nothing else changes.`)) return;
         say.textContent = `Done: ${d.pages === 1 ? 'the page is' : `the ${d.pages} pages are`} drawn from the new PDF. Everything else is as it was.`;
         this.app.forgetBook(b.id);
         if (this.app.book?.id === b.id) this.app.reloadBook();
+        done?.();
         toast('The new PDF is in the book.');
       } catch (err) {
         bar.hidden = true; say.classList.add('form-msg'); say.textContent = err.message;

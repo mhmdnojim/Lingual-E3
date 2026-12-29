@@ -158,6 +158,10 @@ After a PDF or photos are uploaded, the book is made in steps, in one window:
    the list, or double-click the button to choose one or upload a file; drag it where it goes), or fix
    the page's text and press **Put their buttons on the pages again**.
 
+   In the Audio tab each button shows the name of its recording above it. A click on a button marks
+   its file in the list (and scrolls to it); then **Delete** takes that button away from the page. The
+   search puts the name or number typed first: "5" finds "5. 爸爸" before "50." and "195.".
+
 - A click outside the window does not close it. If you close it with ×, the book goes on being built
   on the server. **My books** shows how far it is.
 - A page that takes too long to read (a big photo, or a busy server) does not stop the book. The book
@@ -173,6 +177,20 @@ in the book's folder (`/var/lib/lingua-books/books/<book>/cards.json`), so they 
 open the book gets the same cards, with nothing to build. After correcting pages or the Contents,
 build them again: ⚙ in the Flashcards window → **Build again from the book**. Each reader's own
 "I knew it" answers stay in their own browser.
+
+**A clearer copy of the same PDF.** A finished PDF book can get a better scan of the same book in place
+of its PDF, and everything else stays: the text and its corrections, the play buttons, the scripts, the
+page layouts, the translations, voices and flashcards, and the pictures replaced on pages. Only the
+pictures of the pages are drawn again, the same size as before, so every button and box keeps its place.
+The words are not read again. Three places do it:
+
+- **My books** → the book's ⋮ menu → **Replace the PDF with a better copy…**
+- the book's **Settings and sharing…** → **The PDF**
+- the page layouts of the book (an admin: the steps above them) → step **1 Add the file**. After it is
+  done, **Next: check the pages** shows the new pages.
+
+The new PDF must have the same number of pages, each of about the same shape; if not, the website
+refuses it, names the page, and the old PDF stays.
 
 ---
 
