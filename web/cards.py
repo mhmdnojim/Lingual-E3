@@ -2,7 +2,8 @@
 for good on the server, the same for everyone who may read the book (js/flashcards.js).
 
 What is kept: the book's lessons (and their units), each with its new words (printed meaning and
-pinyin when the book has them) and its new sentences, and the doubts found while building them
+pinyin when the book has them; the example sentence printed after the word) and its new sentences,
+the pinyin of the Chinese ones (made once, while building), and the doubts found while building them
 (a page to check and why). A library book keeps them in its folder (library/books/<id>/cards.json),
 a book of the disc in web/edits/<slug>/cards.json. Building again replaces them.
 """
@@ -38,7 +39,8 @@ def _page(v):
 
 
 def _card(c):
-    """A word or sentence card, cleaned: {text, meaning?, pronunciation?, context?, contextOffset?, number?, page?, path?}."""
+    """A word or sentence card, cleaned: {text, meaning?, pronunciation?, reading?, context?, example?, exampleReading?,
+    examplePath?, contextOffset?, number?, page?, path?} (reading: the pinyin made by the app; example: a sentence with the word)."""
     if not isinstance(c, dict):
         return None
     text = _line(c.get('text'), 600)
@@ -48,7 +50,8 @@ def _card(c):
     meaning = c.get('meaning')
     if isinstance(meaning, str) and meaning.strip():
         out['meaning'] = meaning.strip()[:1500]  # (several senses: on lines of their own)
-    for key, size in (('pronunciation', 300), ('context', 1500), ('path', 40)):
+    for key, size in (('pronunciation', 300), ('reading', 3000), ('context', 1500), ('example', 1500),
+                      ('exampleReading', 3000), ('path', 40), ('examplePath', 40)):
         v = _line(c.get(key), size)
         if v:
             out[key] = v
@@ -84,7 +87,8 @@ def clean(raw):
                         'pages': pages, 'words': words, 'sentences': sentences, 'more': more, 'checks': checks})
     if not any(l['words'] or l['sentences'] or l['more'] for l in lessons):
         raise ValueError('No words or sentences were found in the book.')
-    return {'lessons': lessons, 'language': _line(raw.get('language'), 20)}
+    version = _int(raw.get('version'), 100)
+    return {'lessons': lessons, 'language': _line(raw.get('language'), 20), 'version': version or 1}
 
 
 def load(path):

@@ -1,7 +1,9 @@
 // Flashcards (js/flashcards.js, js/book-cards.js, cards.py): the owner builds them once from the book and they
 // are kept on the server; the window opens on the card, with the unit or lesson above it and the icons beside
-// it: Words, Sentences, Pinyin, the four sizes, Repeat, and ⚙ (the other settings, folded). The translation
-// is on the back. What was chosen is remembered.
+// it: Words, Sentences, Pinyin, the four sizes, Repeat, and ⚙ (the other settings, folded). Words and
+// Sentences: each word with its sentence under it (a lesson with no new words: its sentences); Sentences
+// alone: the sentences. The pinyin is made once and kept; it is under the word. The translation is on the
+// back. A bar shows how far; from the end, back to the last card. What was chosen is remembered.
 import assert from 'node:assert/strict';
 process.env.PORT ||= '18767';
 const { startServer, stopServer, openBrowser, gotoPage, sleep } = await import('./harness.mjs');
@@ -28,6 +30,7 @@ try {
   const kept = await page.evaluate(() => fetch('/api/cards/BO-ff57d1a56e6bf').then(r => r.json()));
   assert.ok(kept.lessons.length > 2 && kept.built > 0, 'kept on the server');
   assert.ok(kept.lessons.some(l => l.words.length || l.more.length) && kept.lessons.some(l => l.sentences.length));
+  assert.equal(kept.version, 2);
   assert.equal(await page.$eval('[data-role=fc-settings]', e => e.hidden), true, 'the other settings are folded');
   await page.click('#md-close');
 
@@ -38,9 +41,10 @@ try {
     words: texts.map((s, i) => [1, 1, 10, 10, s, i, 0]),
     blocks: texts.map((_, i) => [i, i + 1]), clause: [], sent: texts.map((_, i) => [i, i + 1]),
   });
-  const sources = { p1: doc('Unit 1', 'Lesson 1', 'Target words', '1. 不同 bù tóng different', '3. 爱情', 'Dialogue', '你好！'),
+  const sources = { p1: doc('Unit 1', 'Lesson 1', 'Target words', '1. 不同 bù tóng different', '3. 爱情', 'Dialogue', '我们不同。', '你好！'),
     p2: doc('Lesson 2', 'New sentences', '你好吗？', 'Dialogue', '我很好。') };
-  let stored = null, puts = 0, gets = 0;
+  let stored = null, puts = 0, gets = 0, pinyinAsked = 0;
+  const syllable = { 不: 'bù', 同: 'tóng', 爱: 'ài', 情: 'qíng', 我: 'wǒ', 们: 'men', 你: 'nǐ', 好: 'hǎo', 吗: 'ma', 很: 'hěn' };
   await page.setRequestInterception(true);
   page.on('request', r => {
     const path = new URL(r.url()).pathname;
@@ -48,9 +52,10 @@ try {
       if (r.method() === 'PUT') { puts++; stored = { ...JSON.parse(r.postData()), built: 1767000000 }; } else gets++;
       return r.respond({ contentType: 'application/json', body: JSON.stringify(stored || { lessons: [], built: null }) }).catch(() => {});
     }
+    if (path.endsWith('/pinyin')) pinyinAsked++;
     const data = path.endsWith('/texts') ? sources : path.endsWith('/contents') ? { items: [], saved: false }
       : path.endsWith('/translate') ? { translations: [['mock meaning']] }
-      : path.endsWith('/pinyin') ? { pinyin: [['ài', 'qíng']] } : null;
+      : path.endsWith('/pinyin') ? { pinyin: JSON.parse(r.postData()).texts.map(t => [...t].map(ch => syllable[ch] || '')) } : null;
     if (data) r.respond({ contentType: 'application/json', body: JSON.stringify(data) }).catch(() => {});
     else r.continue().catch(() => {});
   });
@@ -71,21 +76,39 @@ try {
   });
   assert.equal(puts, 1);
   assert.deepEqual(stored.lessons.map(l => [l.unit, l.title, l.words.map(w => w.text), l.sentences.map(s => s.text)]),
-    [['Unit 1', 'Lesson 1', ['不同', '爱情'], ['你好！']], ['Unit 1', 'Lesson 2', [], ['你好吗？']]]);
-  // The lesson of the page shown; the words first, then the sentences.
-  assert.match(await page.$eval(deck, s => s.selectedOptions[0].textContent), /^Lesson 1 · p\.1 \(2 words, 1 sentence\)/);
+    [['Unit 1', 'Lesson 1', ['不同', '爱情'], ['我们不同。', '你好！']], ['Unit 1', 'Lesson 2', [], ['你好吗？']]]);
+  // Kept with the cards: the sentence of each word and the pinyin (made once, not asked for again).
+  assert.equal(stored.version, 2);
+  const [w1, w2] = stored.lessons[0].words;
+  assert.deepEqual([w1.pronunciation, w1.reading, w1.example, w1.exampleReading], ['bù tóng', undefined, '我们不同。', 'wǒ men bù tóng']);
+  assert.deepEqual([w2.reading, w2.example], ['ài qíng', undefined]);
+  assert.equal(stored.lessons[1].sentences[0].reading, 'nǐ hǎo ma');
+  const asked = pinyinAsked;
+  // The lesson of the page shown; Words and Sentences: each word with its sentence under it.
+  assert.match(await page.$eval(deck, s => s.selectedOptions[0].textContent), /^Lesson 1 · p\.1 \(2 words, 2 sentences\)/);
   assert.deepEqual(await page.$$eval(deck + ' option', o => o.map(x => x.value)), ['U:Unit 1', 'L:1:Unit 1:Lesson 1', 'L:2:Unit 1:Lesson 2']);
   assert.equal(await front(), '不同');
-  assert.match(await page.$eval('[data-role=fc-progress]', e => e.textContent), /Card 1 of 3/);
-  assert.equal(await page.$eval('.fc-front .fc-pinyin', e => e.hidden ? '' : e.textContent), 'bù tóng');
-  // The back: the meaning printed in the book, and its pinyin.
+  assert.match(await page.$eval('[data-role=fc-progress]', e => e.textContent), /Card 1 of 2/);
+  assert.deepEqual(await page.$eval('[data-role=fc-bar]', b => [b.value, b.max]), [1, 2]);
+  // Under the word: its pinyin, then its sentence (the word marked) and the sentence's pinyin.
+  assert.deepEqual(await page.$$eval('.fc-front > *', l => l.map(e => e.className.split(' ').pop())), ['fc-text', 'fc-pinyin', 'fc-example', 'fc-meta', 'fc-hint']);
+  assert.equal(await page.$eval('.fc-front .fc-text + .fc-pinyin', e => e.hidden ? '' : e.textContent), 'bù tóng');
+  assert.equal(await page.$eval('.fc-front [data-role=fc-example] .fc-example-text', e => e.textContent), '我们不同。');
+  assert.equal(await page.$eval('.fc-front [data-role=fc-example] mark', e => e.textContent), '不同');
+  assert.equal(await page.$eval('.fc-front .fc-example-pinyin', e => e.textContent), 'wǒ men bù tóng');
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/cards-front.png' });
+  // The back: the meaning printed in the book, its pinyin, and the sentence's translation.
   await page.click('.fc-card');
   await page.waitForFunction(() => document.querySelector('.fc-card.flipped'));
   assert.equal(await page.$eval('.fc-back .fc-tr', t => t.textContent), 'different');
+  await page.waitForFunction(() => document.querySelector('.fc-back [data-role=fc-example-tr]')?.textContent === 'mock meaning');
+  if (process.env.SHOTS) { await sleep(600); await page.screenshot({ path: process.env.SHOTS + '/cards-back.png' }); }
   await page.click('[data-role=cards-knew]');
   assert.equal(await front(), '爱情');
+  assert.equal(await page.$('.fc-front [data-role=fc-example]'), null, 'no sentence with this word');
+  assert.equal(await page.$eval('.fc-front .fc-pinyin', e => e.textContent), 'ài qíng', 'the pinyin kept with the card');
   await page.waitForFunction(() => document.querySelector('.fc-back .fc-tr')?.textContent === 'mock meaning *');
-  assert.equal(await page.$eval('.fc-back .fc-pinyin', e => e.textContent), 'ài qíng');
+  assert.equal(pinyinAsked, asked, 'the pinyin is not asked for again');
 
   // Pinyin: hidden on the front, and shown again.
   assert.equal(await page.$eval('[data-role=fc-pinyin]', b => b.hidden), false);
@@ -116,19 +139,42 @@ try {
   assert.match(await page.$eval('.fc-checks summary', e => e.textContent), /Pages to check \(\d+\)/);
   await page.click('[data-role=fc-more]');
 
-  // Sentences only (Words off), then the whole unit; one of the two always stays on.
+  // Sentences alone (Words off): the sentences. Words alone: no sentence under the word. One always stays on.
   await page.click('[data-role=fc-words]');
   assert.deepEqual([await pressed('fc-words'), await pressed('fc-sentences')], ['false', 'true']);
-  assert.equal(await front(), '你好！');
+  assert.equal(await front(), '我们不同。');
+  assert.match(await page.$eval('[data-role=fc-progress]', e => e.textContent), /Card 1 of 2/);
   await page.click('[data-role=fc-sentences]'); // (both off: Words comes back)
   assert.deepEqual([await pressed('fc-words'), await pressed('fc-sentences')], ['true', 'false']);
+  assert.equal(await front(), '不同');
+  assert.equal(await page.$('.fc-card [data-role=fc-example]'), null, 'Sentences off: no sentence');
   await page.click('[data-role=fc-sentences]');
   await page.click('[data-role=fc-words]');
+  // The whole unit, sentences alone: the sentences of both lessons.
   await page.select(deck, 'U:Unit 1');
-  assert.match(await page.$eval('[data-role=fc-progress]', e => e.textContent), /Card 1 of 2/);
-  assert.equal(await front(), '你好！');
+  assert.match(await page.$eval('[data-role=fc-progress]', e => e.textContent), /Card 1 of 3/);
+  assert.equal(await front(), '我们不同。');
+  await page.click('.fc-stage .fc-nav:last-child');
   await page.click('.fc-stage .fc-nav:last-child');
   assert.equal(await front(), '你好吗？');
+  // Words and Sentences on the whole unit: the words of Lesson 1, then the sentences of Lesson 2 (no new words).
+  await page.click('[data-role=fc-words]');
+  assert.match(await page.$eval('[data-role=fc-progress]', e => e.textContent), /Card 3 of 3/);
+  assert.equal(await front(), '你好吗？');
+  assert.deepEqual(await page.$eval('[data-role=fc-bar]', b => [b.value, b.max]), [3, 3]);
+  // From the end, back to the last card: the button, and ←.
+  await page.click('.fc-stage .fc-nav:last-child');
+  await page.waitForSelector('.fc-done');
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/cards-end.png' });
+  await page.click('[data-role=cards-back]');
+  assert.equal(await front(), '你好吗？');
+  await page.click('.fc-stage .fc-nav:last-child');
+  await page.waitForSelector('.fc-done');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await front(), '你好吗？');
+  await page.click('.fc-stage .fc-nav:first-child');
+  assert.equal(await front(), '爱情');
+  await page.click('.fc-stage .fc-nav:last-child');
   assert.ok(await page.$eval('.flashcards', e => e.scrollWidth <= e.clientWidth + 1), 'nothing sticks out on a phone');
 
   // Opened again: the same unit, the same card, the same icons; nothing built again, nothing fetched again.
@@ -138,14 +184,14 @@ try {
   await page.waitForSelector('.fc-card');
   assert.equal(await page.$eval(deck, s => s.value), 'U:Unit 1');
   assert.equal(await front(), '你好吗？');
-  assert.deepEqual([await pressed('fc-words'), await pressed('fc-sentences'), await pressed('fc-pinyin')], ['false', 'true', 'false']);
+  assert.deepEqual([await pressed('fc-words'), await pressed('fc-sentences'), await pressed('fc-pinyin')], ['true', 'true', 'false']);
   assert.ok(await page.$eval('.flashcards', e => e.classList.contains('fc-size-3')));
   assert.equal(gets, before, 'fetched once per book');
   assert.equal(puts, 1);
   await sleep(100);
   assert.equal(await page.evaluate(() => window.aef.words.items.length), 0, 'the collected words are not touched');
   assert.deepEqual(errors, []);
-  console.log('PASS flashcards: built from the disc and kept on the server; lessons above the card; words, sentences, pinyin, 4 sizes, repeat, folded settings; back; remembered; phone');
+  console.log('PASS flashcards: built from the disc and kept on the server with the pinyin; lessons above the card; each word with its sentence, words alone, sentences alone; pinyin under the word; 4 sizes, repeat, folded settings; back; progress bar; back from the end; remembered; phone');
 } finally {
   await browser?.close();
   await stopServer(server);

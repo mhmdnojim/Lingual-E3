@@ -164,8 +164,9 @@ After a PDF or photos are uploaded, the book is made in steps, in one window:
 
 **Flashcards.** When the book is ready, its owner (or an admin) opens the book, presses the
 **Flashcards** button (C) and then **Build the flashcards from the book**. The app reads every page
-once and makes the new words and new sentences of each unit and lesson. If a lesson has no printed
-word list, it uses the words of its text that no earlier lesson had. The cards are kept on the server
+once and makes the new words and new sentences of each unit and lesson, the sentence printed after
+each word, and (Chinese) the pinyin of all of them. If the book has no printed word lists at all, each
+lesson's words are the words of its text that no earlier lesson had. The cards are kept on the server
 in the book's folder (`/var/lib/lingua-books/books/<book>/cards.json`), so they are part of the backup, and everyone who can
 open the book gets the same cards, with nothing to build. After correcting pages or the Contents,
 build them again: ⚙ in the Flashcards window → **Build again from the book**. Each reader's own

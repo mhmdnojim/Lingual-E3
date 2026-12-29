@@ -48,10 +48,58 @@ const junk = s => [...String(s).trim()].length < 2 && !HAN.test(s);
 
 const keep = c => {
   const out = { text: c.text };
-  for (const k of ['meaning', 'pronunciation', 'context', 'path']) if (c[k]) out[k] = c[k];
+  for (const k of ['meaning', 'pronunciation', 'context', 'path', 'example', 'examplePath']) if (c[k]) out[k] = c[k];
   for (const k of ['number', 'page', 'contextOffset']) if (Number.isInteger(c[k])) out[k] = c[k];
   return out;
 };
+
+/** The pinyin of Chinese texts (made by the server, a few thousand characters at a time): Map text -> 'bù cuò'. */
+export async function pinyinOf(texts, signal) {
+  const out = new Map(), todo = [...new Set(texts.filter(t => t && HAN.test(t)))];
+  for (let i = 0; i < todo.length;) {
+    const batch = [];
+    for (let n = 0; i < todo.length && (!batch.length || n + todo[i].length <= 4000); i++) { batch.push(todo[i]); n += todo[i].length; }
+    const r = await fetch('/api/pinyin', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ texts: batch.map(t => t.slice(0, 4000)) }), signal }).catch(e => { if (e.name === 'AbortError') throw e; return null; });
+    if (!r?.ok) break; // (no pinyin on this server: the cards are kept without it)
+    (await r.json()).pinyin.forEach((row, k) => { const p = row.filter(Boolean).join(' '); if (p) out.set(batch[k], p); });
+  }
+  return out;
+}
+
+/** Where a card's text is on the lesson's pages, in reading order (to find the sentence printed after a word). */
+function placer(pages) {
+  const rows = pages.map(p => p.rows.map(r => r.text));
+  const index = new Map(pages.map((p, k) => [p.n, k]));
+  return c => {
+    const k = index.get(c.page), probe = String(c.source || c.text).trim();
+    if (k === undefined || !probe) return Infinity;
+    const i = rows[k].findIndex(t => t.includes(probe));
+    return i < 0 ? Infinity : k * 100000 + i;
+  };
+}
+
+/** Does the sentence have the word in it (a whole word, for a language with spaces)? */
+function hasWord(sentence, word, lang) {
+  if (!word || sentence === word) return false;
+  if (HAN.test(word) || /^(zh|ja|th)/.test(lang)) return sentence.includes(word);
+  const esc = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^\\p{L}])${esc}($|[^\\p{L}])`, 'iu').test(sentence);
+}
+
+/** A word's example: the first sentence with the word printed after it (else before it), on its pages. */
+function examples(listed, sentences, pages, lang) {
+  const at = placer(pages);
+  const placed = sentences.map(s => ({ s, at: at(s) }));
+  for (const w of listed) {
+    const here = at(w);
+    const fit = placed.filter(x => hasWord(x.s.text, w.text, lang));
+    const pick = fit.find(x => x.at > here) || fit[0];
+    if (!pick) continue;
+    w.example = pick.s.text;
+    if (pick.s.path && pick.s.path !== w.path) w.examplePath = pick.s.path;
+  }
+}
 
 /**
  * Read every page and make the cards of each lesson: {lessons: [{unit, title, pages, words, sentences, more, checks}], language}.
@@ -63,21 +111,27 @@ export async function buildBook(book, { signal, progress = () => {}, printed = f
   const pages = await readBook(book, signal, progress, printed);
   const lessons = groupLessons(pages, printed && !contents.saved ? null : contents);
   if (!lessons.length) throw new Error('No pages found in this book.');
-  const out = [], before = new Set(); // (the words of the lessons before: a word is new only once)
+  const made = [];
   for (const lesson of lessons) {
     progress('Making the cards of ' + lesson.title + '…', 1);
     if (lesson.id % 5 === 0) await new Promise(resolve => setTimeout(resolve, 0));
     if (signal?.aborted) throw new DOMException('Stopped', 'AbortError');
-    const l = extractLesson(lesson, book.language || 'en');
+    made.push(extractLesson(lesson, book.language || 'en'));
+  }
+  // A book with no printed word lists: each lesson's new words are the words of its text that no lesson
+  // before had. (A book with word lists: a lesson without one has only its sentences.)
+  const lists = made.some(l => l.numbered.length || l.listed.length);
+  const out = [], before = new Set(); // (the words of the lessons before: a word is new only once)
+  for (const l of made) {
     const listed = l.numbered.length ? l.numbered : l.listed;
-    // A lesson with no word list: the words of its text that no lesson before had.
-    const more = listed.length ? [] : l.extra.filter(w => {
+    const more = listed.length || lists ? [] : l.extra.filter(w => {
       const k = wordKey(w.text);
       if (!k || junk(w.text) || before.has(k)) return false;
       before.add(k);
       return true;
     });
     for (const w of listed) before.add(wordKey(w.text));
+    examples(listed, l.sentences, l.pages, book.language || 'en');
     out.push({
       unit: l.unit || '', title: l.title || 'Lesson',
       pages: [...new Set(l.pages.map(p => p.n))],
@@ -87,7 +141,17 @@ export async function buildBook(book, { signal, progress = () => {}, printed = f
       checks: l.checks.slice(0, 300),
     });
   }
-  return { lessons: out, language: book.language || 'en' };
+  // The pinyin, made once now and kept with the cards (not asked for again each time a card is shown).
+  if (String(book.language || '').startsWith('zh')) {
+    progress('Making the pinyin…', 1);
+    const all = out.flatMap(l => [...l.words, ...l.more, ...l.sentences]);
+    const readings = await pinyinOf(all.flatMap(c => [c.pronunciation ? '' : c.text, c.example || '']), signal);
+    for (const c of all) {
+      if (!c.pronunciation && readings.has(c.text)) c.reading = readings.get(c.text);
+      if (c.example && readings.has(c.example)) c.exampleReading = readings.get(c.example);
+    }
+  }
+  return { lessons: out, language: book.language || 'en', version: 2 };
 }
 
 // Use the existing contextual translation and pinyin services only for missing fields.

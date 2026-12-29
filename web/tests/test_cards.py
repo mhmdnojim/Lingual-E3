@@ -43,6 +43,14 @@ class Cards(unittest.TestCase):
             self.assertEqual([l['title'] for l in cards.load(path)['lessons']], ['Lesson 2'])
             self.assertFalse(os.path.exists(path + '.tmp'))
 
+    def test_pinyin_and_sentence_kept(self):
+        w = {'text': '不同', 'reading': 'bù tóng', 'example': '我们不同。', 'exampleReading': 'wǒ men bù tóng', 'examplePath': 'p4'}
+        data = cards.clean({'lessons': [lesson(words=[w])], 'version': 2})
+        self.assertEqual(data['lessons'][0]['words'][0], w)
+        self.assertEqual(data['version'], 2)
+        self.assertEqual(cards.clean({'lessons': [lesson()]})['version'], 1)  # (built before: the window asks for building again)
+        self.assertEqual(cards.clean({'lessons': [lesson()], 'version': 'x'})['version'], 1)
+
     def test_cleaned(self):
         data = cards.clean({'lessons': [lesson(
             title='  Lesson\n 3 ', pages=[1, 'ii', 'x y', -2, True, 5],

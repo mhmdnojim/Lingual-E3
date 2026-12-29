@@ -1045,12 +1045,25 @@ body.collecting .text-layer .hits rect { cursor: copy; }
 .fc-card.sentence :is(.fc-text, .fc-tr) { font-size: 19px; font-weight: 500; }
 .fc-tr { color: var(--tr-text); }
 .fc-meta { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--muted); font-size: 12px; }
-.fc-context { font: 15px/1.45 var(--font-read); }
-.fc-context mark { background: var(--hl-active); color: inherit; border-radius: 3px; padding: 0 2px; }
-.fc-context-tr { font-size: 14px; color: var(--tr-text); }
+/* A word's sentence, under the word (and its pinyin); on the back, its translation. */
+.fc-example { display: grid; gap: 3px; justify-items: center; width: 100%; margin-top: 4px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.fc-example-text { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 6px; font: 17px/1.45 var(--font-read); }
+.fc-example mark { background: var(--hl-active); color: inherit; border-radius: 3px; padding: 0 2px; }
+.fc-example-pinyin { font-size: 13px; }
+.fc-text + .fc-pinyin { margin-top: -8px; } /* (the pinyin right under its word) */
+.fc-example-tr { font: 15px/1.45 var(--font-read); color: var(--tr-text); padding-top: 8px; border-top: 1px dashed var(--line); width: 100%; }
+.fc-example-tr:empty { display: none; }
+.flashcards.fc-size-1 .fc-example-text { font-size: 15px; }
+.flashcards.fc-size-3 .fc-example-text { font-size: 20px; } .flashcards.fc-size-3 .fc-example-pinyin { font-size: 15px; } .flashcards.fc-size-3 .fc-example-tr { font-size: 17px; }
+.flashcards.fc-size-4 .fc-example-text { font-size: 24px; } .flashcards.fc-size-4 .fc-example-pinyin { font-size: 17px; } .flashcards.fc-size-4 .fc-example-tr { font-size: 19px; }
+/* How far in the part: a bar above the card. */
+.fc-bar { flex: 1 1 120px; height: 6px; border: 0; border-radius: 3px; background: var(--surface-3); overflow: hidden; -webkit-appearance: none; appearance: none; }
+.fc-bar::-webkit-progress-bar { background: var(--surface-3); border-radius: 3px; }
+.fc-bar::-webkit-progress-value { background: var(--accent); border-radius: 3px; transition: width .2s; }
+.fc-bar::-moz-progress-bar { background: var(--accent); border-radius: 3px; }
 .fc-done { text-align: center; padding: 20px 0 6px; }
 .fc-done h3 { margin: 0 0 6px; }
-.fc-done .rec-buttons { justify-content: center; }
+.fc-done .rec-buttons { justify-content: center; flex-wrap: wrap; }
 
 /* ---------- A sentence broken down (breakdown.js) ---------- */
 /* The button beside the sentence pointed at (or being read), where it covers no word or button (left, top: its middle). */

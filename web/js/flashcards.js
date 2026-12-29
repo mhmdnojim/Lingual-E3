@@ -1,7 +1,9 @@
 // Flashcards (the cards button at the top, or C): they open on the card itself. Above it: the units
 // and lessons of the book (its flashcards, built once by its owner or an admin and kept on the
-// server: js/book-cards.js, cards.py), and the words the person collected. Beside them: Words and
-// Sentences (one of them, or both: the words first), Pinyin (Chinese: shown on the front or not), the
+// server with their pinyin: js/book-cards.js, cards.py), and the words the person collected. Beside
+// them: Words and Sentences (Words: the new words, the pinyin under each; Words and Sentences: each
+// word with its sentence under it, and the sentences of a lesson with no new words; Sentences: only
+// the sentences), Pinyin (Chinese: shown on the front or not), the
 // size of the letters (four sizes: bigger, then smaller again), Repeat (the front read 1, 2, 3 times,
 // or again and again) and ⚙, the other settings (read aloud, which side first, building the cards).
 // A click on the card turns it over: the translation is on the back. ◀ ▶ (← →) go to the card
@@ -10,7 +12,7 @@
 import { $, el, icon, store, toast } from './util.js';
 import { openDialog, closeDialog } from './media.js';
 import { speech } from './speech.js';
-import { buildBook, fillBacks, cardSpeech } from './book-cards.js';
+import { buildBook, fillBacks, cardSpeech, pinyinOf } from './book-cards.js';
 
 const HAN = /\p{Script=Han}/u;
 const REPEATS = [1, 2, 3, 0]; // (0: again and again, until the card changes)
@@ -83,8 +85,8 @@ export function openFlashcards(words, book, { deckId = null } = {}) {
     return b;
   };
   let showWords = store.get('fc.words', true), showSentences = store.get('fc.sentences', true);
-  const wordsBtn = tool('fc-words', 'Words: the new words of the lesson', `${icon('cards')}Words`, () => setShow(!showWords, showSentences, 'words'));
-  const sentencesBtn = tool('fc-sentences', 'Sentences: the new sentences of the lesson', `${icon('pilcrow')}Sentences`, () => setShow(showWords, !showSentences, 'sentences'));
+  const wordsBtn = tool('fc-words', 'Words: the new words of the lesson (with Sentences: each word with its sentence)', `${icon('cards')}Words`, () => setShow(!showWords, showSentences, 'words'));
+  const sentencesBtn = tool('fc-sentences', 'Sentences: with Words, the sentence of each word under it; alone, the sentences of the lesson', `${icon('pilcrow')}Sentences`, () => setShow(showWords, !showSentences, 'sentences'));
   let pinyin = store.get('fc.pinyin', true);
   const pinyinBtn = tool('fc-pinyin', 'Pinyin on the front of the cards', '拼 Pinyin', () => {
     pinyin = !pinyin; store.set('fc.pinyin', pinyin); paintTools(); draw();
@@ -141,19 +143,20 @@ export function openFlashcards(words, book, { deckId = null } = {}) {
   };
   function cardsOf(d) {
     if (!d) return [];
-    if (d.mine) {
+    if (d.mine) { // (the words first, each with its sentence; then the sentences collected)
       return d.mine.filter((i) => (i.mode === 'sentence' ? showSentences : showWords))
-        .sort((a, b) => Number(a.page) - Number(b.page) || a.a - b.a)
+        .sort((a, b) => (a.mode === 'sentence') - (b.mode === 'sentence') || Number(a.page) - Number(b.page) || a.a - b.a)
         .map((i) => card(`m${i.id}`, { kind: i.mode === 'sentence' ? 'sentence' : 'word', text: i.text, context: i.context,
           contextOffset: i.contextOffset, page: i.page, path: i.path, item: i, from: words.categoryOf(i.category).name }));
     }
+    // Lesson by lesson: its new words (Words; with Sentences, each with its sentence under it), or its
+    // sentences (Sentences alone; or Words and Sentences, for a lesson with no new words).
     const out = [];
-    if (showWords) {
-      for (const l of d.lessons) {
-        (l.words.length ? l.words : l.more).forEach((c, k) => out.push(card(`${lessonKey(l)}|w${k}`, { ...c, kind: 'word', from: l.title })));
-      }
+    for (const l of d.lessons) {
+      const list = l.words.length ? l.words : l.more;
+      if (showWords && list.length) list.forEach((c, k) => out.push(card(`${lessonKey(l)}|w${k}`, { ...c, kind: 'word', from: l.title })));
+      else if (showSentences) l.sentences.forEach((c, k) => out.push(card(`${lessonKey(l)}|s${k}`, { ...c, kind: 'sentence', from: l.title })));
     }
-    if (showSentences) for (const l of d.lessons) l.sentences.forEach((c, k) => out.push(card(`${lessonKey(l)}|s${k}`, { ...c, kind: 'sentence', from: l.title })));
     return out;
   }
 
@@ -218,9 +221,27 @@ export function openFlashcards(words, book, { deckId = null } = {}) {
   // ---------- The card ----------
   const lang = () => tr.lang || (String(book.language || 'en').startsWith('en') ? 'ar' : 'en');
   const reverse = () => store.get('cards.front', 'en') === 'tr';
-  function inContext(c) {
-    const k = c.context.indexOf(c.text, Math.max(0, (c.contextOffset || 0) - 1));
-    return k < 0 ? c.context : [c.context.slice(0, k), el('mark', {}, c.context.slice(k, k + c.text.length)), c.context.slice(k + c.text.length)];
+  /** A word's sentence: the one printed after it in the book, or the sentence it was taken from. */
+  const exampleOf = (c) => (c.kind !== 'word' ? '' : c.example || (c.context && c.context !== c.text ? c.context : ''));
+  /** The sentence, the word in it marked. */
+  function marked(s, w, from = 0) {
+    const low = s.toLocaleLowerCase(), word = w.toLocaleLowerCase();
+    let k = low.indexOf(word, Math.max(0, (from || 0) - 1));
+    if (k < 0) k = low.indexOf(word);
+    return k < 0 || !w ? s : [s.slice(0, k), el('mark', {}, s.slice(k, k + w.length)), s.slice(k + w.length)];
+  }
+  /** The translation of a word's sentence (kept by the server, like every translation). */
+  function exampleBack(c, ex) {
+    if (app.me?.features?.translation === false) return Promise.resolve('');
+    if (c.item) return words.translation(c.item, 'context').catch(() => '');
+    const code = lang();
+    c.exampleAnswers ??= new Map();
+    if (!c.exampleAnswers.has(code)) {
+      const p = tr.request(book.slug, c.examplePath || c.path, [[ex]], { lang: code }).then((d) => d.translations?.[0]?.[0] || '');
+      p.catch(() => c.exampleAnswers.delete(code));
+      c.exampleAnswers.set(code, p);
+    }
+    return c.exampleAnswers.get(code).catch(() => '');
   }
   const hear = (text, code = null) => {
     const b = el('button', { class: 'icon-btn small', type: 'button', title: 'Listen', 'aria-label': 'Listen', html: icon('volume') });
@@ -248,15 +269,21 @@ export function openFlashcards(words, book, { deckId = null } = {}) {
     const c = list[at];
     const han = HAN.test(c.text);
     const reading = () => c.pronunciation || c.reading || '';
-    const pinyinFront = el('div', { class: 'fc-pinyin', dir: 'auto', hidden: !(pinyin && han) }, reading());
+    // The front: the word, its pinyin under it; with Sentences, its sentence (and that one's pinyin) under them.
     const text = el('div', { class: 'fc-text', dir: 'auto' }, c.text, hear(c.text));
+    const pinyinFront = el('div', { class: 'fc-pinyin', dir: 'auto', hidden: !(pinyin && han) }, reading());
+    const ex = showSentences ? exampleOf(c) : '', exHan = HAN.test(ex);
+    const exPinyin = ex ? el('div', { class: 'fc-pinyin fc-example-pinyin', dir: 'auto', hidden: !(pinyin && exHan) }, c.exampleReading || '') : null;
+    const exFront = ex ? el('div', { class: 'fc-example', dataset: { role: 'fc-example' } },
+      el('div', { class: 'fc-example-text', dir: 'auto' }, el('span', {}, marked(ex, c.text, c.example ? 0 : c.contextOffset)), hear(ex)), exPinyin) : null;
     const meta = el('div', { class: 'fc-meta' }, `${c.from} · ${c.kind}${c.page ? ` · p.${c.page}` : ''}${known.has(c.key) ? ' · ✓' : ''}`);
+    // The back: the meaning or translation, the pinyin, and the translation of the sentence.
     const meaning = el('div', { class: 'fc-tr', dir: 'auto' }, c.item && !tr.lang ? 'Choose a language in Settings → Translation' : '…');
     const pinyinBack = el('div', { class: 'fc-pinyin', dir: 'auto', hidden: !han }, reading());
-    const sentence = c.context && c.kind === 'word' && c.context !== c.text ? el('div', { class: 'fc-context', dir: 'auto' }, inContext(c)) : null;
-    const front = el('div', { class: 'fc-face fc-front' }, ...(reverse() ? [meaning, meta] : [pinyinFront, text, meta]),
+    const exBack = ex ? el('div', { class: 'fc-example-tr', dir: 'auto', dataset: { role: 'fc-example-tr' } }, '…') : null;
+    const front = el('div', { class: 'fc-face fc-front' }, ...(reverse() ? [meaning, exBack, meta] : [text, pinyinFront, exFront, meta]),
       el('div', { class: 'fc-hint' }, 'Click to turn over'));
-    const back = el('div', { class: 'fc-face fc-back' }, ...(reverse() ? [pinyinBack, text] : [meaning, pinyinBack]), sentence);
+    const back = el('div', { class: 'fc-face fc-back' }, ...(reverse() ? [text, pinyinBack, exFront] : [meaning, pinyinBack, exBack]));
     const face = el('div', { class: `fc-card ${c.kind}`, role: 'button', tabindex: '0', 'aria-pressed': 'false', title: 'Turn the card over (Space)', dataset: { role: 'fc-card' } },
       el('div', { class: 'fc-inner' }, front, back));
     face.addEventListener('click', flip);
@@ -271,12 +298,20 @@ export function openFlashcards(words, book, { deckId = null } = {}) {
     knew.addEventListener('click', () => answer(true));
     const done = list.filter((x) => known.has(x.key)).length;
     stage.replaceChildren(...[buildHint(),
-      el('div', { class: 'fc-top' }, el('span', { class: 'fc-progress', dataset: { role: 'fc-progress' } }, `Card ${at + 1} of ${list.length} · ${done} known`)),
+      el('div', { class: 'fc-top' },
+        el('progress', { class: 'fc-bar', max: list.length, value: at + 1, 'aria-label': 'How far you are in this part', dataset: { role: 'fc-bar' } }),
+        el('span', { class: 'fc-progress', dataset: { role: 'fc-progress' } }, `Card ${at + 1} of ${list.length} · ${done} known`)),
       el('div', { class: 'fc-stage' }, prev, face, next),
       el('div', { class: 'rec-buttons fc-buttons' }, again, knew)].filter(Boolean));
     fit();
     face.focus({ preventScroll: true });
     if (!reverse()) sayFront();
+    if (ex) {
+      exampleBack(c, ex).then((t) => { if (exBack.isConnected) exBack.textContent = t || ''; });
+      if (exHan && !c.exampleReading) { // (cards built before their pinyin was kept, or words collected)
+        pinyinOf([ex]).then((m) => { c.exampleReading = m.get(ex) || ''; if (exPinyin.isConnected) exPinyin.textContent = c.exampleReading; }).catch(() => {});
+      }
+    }
     // The back: the book's meaning, or the translation (and pinyin) asked for.
     let result = '';
     if (c.item) {
@@ -333,19 +368,24 @@ export function openFlashcards(words, book, { deckId = null } = {}) {
     const wrong = [...new Set(list.filter((c) => missed.has(c.key)))];
     const practise = el('button', { class: 'btn primary', type: 'button', disabled: !wrong.length }, `Practise the ${wrong.length} I missed`);
     practise.addEventListener('click', () => { list = wrong; missed = new Set(); at = 0; draw(); });
+    const back = el('button', { class: 'btn', type: 'button', title: 'Back to the last card (←)', dataset: { role: 'cards-back' }, html: `${icon('left')}The last card` });
+    back.addEventListener('click', () => go(list.length - 1));
     stage.replaceChildren(el('div', { class: 'fc-done' }, el('h3', {}, 'All done!'),
       el('p', {}, `${list.filter((c) => known.has(c.key)).length} of ${list.length} known.`),
-      el('div', { class: 'rec-buttons' }, again, practise)));
+      el('div', { class: 'rec-buttons' }, back, again, wrong.length ? practise : null)));
     (wrong.length ? practise : again).focus();
   }
 
   // ---------- No cards yet; building them ----------
   /** Above the collected words of a book whose own flashcards are not built yet: Build (its owner). */
   function buildHint() {
-    if (!mayBuild || data?.lessons?.length) return null;
-    const b = el('button', { class: 'link-btn', type: 'button', dataset: { role: 'build-cards' } }, 'Build them from the book');
+    if (!mayBuild) return null;
+    const old = data?.lessons?.length && (data.version || 1) < 2;
+    if (data?.lessons?.length && !old) return null;
+    const b = el('button', { class: 'link-btn', type: 'button', dataset: { role: old ? 'rebuild-cards' : 'build-cards' } }, old ? 'Build them again' : 'Build them from the book');
     b.addEventListener('click', () => build());
-    return el('p', { class: 'hint fc-build-hint' }, 'The book’s own flashcards are not built yet. ', b);
+    return el('p', { class: 'hint fc-build-hint' }, old
+      ? 'These flashcards were built before their pinyin and the sentence of each word were kept with them. ' : 'The book’s own flashcards are not built yet. ', b);
   }
   function empty() {
     shown = null;
@@ -437,7 +477,11 @@ export function openFlashcards(words, book, { deckId = null } = {}) {
   // ---------- Keys: Space turns over, ← →, 1 Again, 2 I knew it ----------
   const dialog = $('#media-dialog');
   const keys = (e) => {
-    if (!body.isConnected || !shown || e.target.closest?.('input, select, textarea')) return;
+    if (!body.isConnected || e.target.closest?.('input, select, textarea')) return;
+    if (!shown) { // (the end: ← goes back to the last card)
+      if (e.key === 'ArrowLeft' && list.length && stage.querySelector('.fc-done')) { e.preventDefault(); go(list.length - 1); }
+      return;
+    }
     const act = { ' ': flip, Enter: flip, ArrowLeft: () => go(at - 1), ArrowRight: () => go(at + 1), 1: () => answer(false), 2: () => answer(true) }[e.key];
     if (!act || ((e.key === 'Enter' || e.key === ' ') && e.target.closest?.('button, summary'))) return; // (a button's own key)
     e.preventDefault();
