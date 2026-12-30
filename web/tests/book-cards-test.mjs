@@ -43,7 +43,7 @@ try {
   });
   const sources = { p1: doc('Unit 1', 'Lesson 1', 'Target words', '1. 不同 bù tóng different', '3. 爱情', 'Dialogue', '我们不同。', '你好！'),
     p2: doc('Lesson 2', 'New sentences', '你好吗？', 'Dialogue', '我很好。') };
-  let stored = null, puts = 0, gets = 0, pinyinAsked = 0;
+  let stored = null, puts = 0, gets = 0, pinyinAsked = 0, translateAsked = 0, refuse = false;
   const syllable = { 不: 'bù', 同: 'tóng', 爱: 'ài', 情: 'qíng', 我: 'wǒ', 们: 'men', 你: 'nǐ', 好: 'hǎo', 吗: 'ma', 很: 'hěn' };
   await page.setRequestInterception(true);
   page.on('request', r => {
@@ -53,8 +53,13 @@ try {
       return r.respond({ contentType: 'application/json', body: JSON.stringify(stored || { lessons: [], built: null }) }).catch(() => {});
     }
     if (path.endsWith('/pinyin')) pinyinAsked++;
+    if (path.endsWith('/translate') || path.endsWith('/translate-word')) {
+      translateAsked++;
+      if (refuse) return r.respond({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'The translator refused.' }) }).catch(() => {});
+    }
     const data = path.endsWith('/texts') ? sources : path.endsWith('/contents') ? { items: [], saved: false }
-      : path.endsWith('/translate') ? { translations: [['mock meaning']] }
+      : path.endsWith('/translate') ? { translations: JSON.parse(r.postData()).paragraphs.map(p => p.map(() => 'mock meaning')) }
+      : path.endsWith('/translate-word') ? { translations: JSON.parse(r.postData()).items.map(() => 'mock word'), wordContext: true }
       : path.endsWith('/pinyin') ? { pinyin: JSON.parse(r.postData()).texts.map(t => [...t].map(ch => syllable[ch] || '')) } : null;
     if (data) r.respond({ contentType: 'application/json', body: JSON.stringify(data) }).catch(() => {});
     else r.continue().catch(() => {});
@@ -63,7 +68,7 @@ try {
     localStorage.setItem('aef3.cards.say', 'false');
     const app = window.aef;
     app.idx = 0;
-    app.book = { id: 'L1234567890', slug: 'L1234567890', language: 'zh-Hans', library: true, canEdit: true, pages: [1, 2].map(n => ({ n, path: 'p' + n })) };
+    app.book = { id: 'L1234567890', slug: 'L1234567890', language: 'zh-Hans', library: true, canEdit: true, pages: [1, 2].map(n => ({ n: String(n), path: 'p' + n })) }; // (a book uploaded: its pages' numbers are labels)
     app.translator.setBook(app.book);
     app.words.openCards();
   });
@@ -74,7 +79,7 @@ try {
     console.error(errors, await page.evaluate(() => document.querySelector('#md-body').innerText.slice(0, 300)));
     throw e;
   });
-  assert.equal(puts, 1);
+  assert.equal(puts, 2, 'kept when built, then again with their translations');
   assert.deepEqual(stored.lessons.map(l => [l.unit, l.title, l.words.map(w => w.text), l.sentences.map(s => s.text)]),
     [['Unit 1', 'Lesson 1', ['不同', '爱情'], ['我们不同。', '你好！']], ['Unit 1', 'Lesson 2', [], ['你好吗？']]]);
   // Kept with the cards: the sentence of each word and the pinyin (made once, not asked for again).
@@ -83,7 +88,14 @@ try {
   assert.deepEqual([w1.pronunciation, w1.reading, w1.example, w1.exampleReading], ['bù tóng', undefined, '我们不同。', 'wǒ men bù tóng']);
   assert.deepEqual([w2.reading, w2.example], ['ài qíng', undefined]);
   assert.equal(stored.lessons[1].sentences[0].reading, 'nǐ hǎo ma');
-  const asked = pinyinAsked;
+  // Kept too: the translations into the reader's language, made once while building (a meaning printed in the
+  // book needs none), and the page of each card (a label: '1').
+  assert.equal(w1.tr, undefined);
+  assert.deepEqual([w1.exampleTr?.en, w2.tr?.en, stored.lessons[0].sentences[1].tr?.en, stored.lessons[1].sentences[0].tr?.en], Array(4).fill('mock meaning'));
+  assert.deepEqual(stored.translated, ['en']);
+  assert.deepEqual([w1.page, stored.lessons[1].sentences[0].page], ['1', '2']);
+  assert.equal(await page.$('[data-role=fc-tr-hint]'), null, 'all translated: nothing to ask');
+  const asked = pinyinAsked, translated = translateAsked;
   // The lesson of the page shown; Words and Sentences: each word with its sentence under it.
   assert.match(await page.$eval(deck, s => s.selectedOptions[0].textContent), /^Lesson 1 · p\.1 \(2 words, 2 sentences\)/);
   assert.deepEqual(await page.$$eval(deck + ' option', o => o.map(x => x.value)), ['U:Unit 1', 'L:1:Unit 1:Lesson 1', 'L:2:Unit 1:Lesson 2']);
@@ -96,6 +108,7 @@ try {
   assert.equal(await page.$eval('.fc-front [data-role=fc-example] .fc-example-text', e => e.textContent), '我们不同。');
   assert.equal(await page.$eval('.fc-front [data-role=fc-example] mark', e => e.textContent), '不同');
   assert.equal(await page.$eval('.fc-front .fc-example-pinyin', e => e.textContent), 'wǒ men bù tóng');
+  assert.match(await page.$eval('.fc-front .fc-meta', e => e.textContent), / · p\.1/, 'its page');
   if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/cards-front.png' });
   // The back: the meaning printed in the book, its pinyin, and the sentence's translation.
   await page.click('.fc-card');
@@ -109,6 +122,7 @@ try {
   assert.equal(await page.$eval('.fc-front .fc-pinyin', e => e.textContent), 'ài qíng', 'the pinyin kept with the card');
   await page.waitForFunction(() => document.querySelector('.fc-back .fc-tr')?.textContent === 'mock meaning *');
   assert.equal(pinyinAsked, asked, 'the pinyin is not asked for again');
+  assert.equal(translateAsked, translated, 'nor the translations');
 
   // Pinyin: hidden on the front, and shown again.
   assert.equal(await page.$eval('[data-role=fc-pinyin]', b => b.hidden), false);
@@ -136,6 +150,8 @@ try {
   await page.click('[data-role=fc-more]');
   assert.equal(await page.$eval('[data-role=fc-settings]', e => e.hidden), false);
   assert.ok(await page.$('[data-role=fc-settings] [data-role=rebuild-cards]'));
+  assert.equal(await page.$eval('[data-role=fc-tr-left]', e => e.textContent), 'Every card is translated into English.');
+  assert.equal(await page.$eval('[data-role=fc-settings] [data-role=translate-cards]', b => b.disabled), true);
   assert.match(await page.$eval('.fc-checks summary', e => e.textContent), /Pages to check \(\d+\)/);
   await page.click('[data-role=fc-more]');
 
@@ -187,11 +203,40 @@ try {
   assert.deepEqual([await pressed('fc-words'), await pressed('fc-sentences'), await pressed('fc-pinyin')], ['true', 'true', 'false']);
   assert.ok(await page.$eval('.flashcards', e => e.classList.contains('fc-size-3')));
   assert.equal(gets, before, 'fetched once per book');
-  assert.equal(puts, 1);
+  assert.equal(puts, 2);
   await sleep(100);
   assert.equal(await page.evaluate(() => window.aef.words.items.length), 0, 'the collected words are not touched');
+
+  // Cards kept before their translations, and a translator that refuses: the card says why, with Try again.
+  await page.click('#md-close');
+  for (const l of stored.lessons) for (const c of [...l.words, ...l.more, ...l.sentences]) { delete c.tr; delete c.exampleTr; }
+  delete stored.translated;
+  stored.lessons[1].sentences[0].text = '他好吗？'; // (not translated on this device before)
+  refuse = true;
+  await page.reload({ waitUntil: 'networkidle0' }); // (a new visit: the cards are fetched again)
+  await gotoPage(page, '#/1705/10');
+  await open();
+  await page.waitForSelector('.fc-card');
+  assert.equal(await front(), '他好吗？');
+  await page.waitForFunction(() => document.querySelector('.fc-back .fc-tr')?.textContent.startsWith('Not translated: The translator refused.'));
+  assert.ok(!(await page.$eval('.fc-back .fc-tr', e => e.textContent)).includes('undefined'));
+  refuse = false;
+  await page.click('.fc-card');
+  if (process.env.SHOTS) { await sleep(600); await page.screenshot({ path: process.env.SHOTS + '/cards-refused.png' }); }
+  await page.$eval('.fc-back [data-role=fc-tr-again]', b => b.click());
+  await page.waitForFunction(() => document.querySelector('.fc-back .fc-tr')?.textContent === 'mock meaning *');
+  // The owner: “5 cards are not translated into English yet. Translate them now”: once, kept for everyone.
+  assert.match(await page.$eval('[data-role=fc-tr-hint]', e => e.textContent), /^5 cards are not translated into English yet\. Translate them now$/);
+  const putsBefore = puts;
+  await page.click('[data-role=fc-tr-hint] [data-role=translate-cards]');
+  await page.waitForFunction(n => document.querySelector('.fc-card') && !document.querySelector('[data-role=fc-tr-hint]'), {}, putsBefore);
+  assert.equal(puts, putsBefore + 1);
+  assert.deepEqual(stored.translated, ['en']);
+  assert.equal(stored.lessons[1].sentences[0].tr.en, 'mock meaning');
+  assert.equal(stored.lessons[0].words[0].exampleTr.en, 'mock meaning');
+  assert.equal(await front(), '他好吗？', 'back on the same card');
   assert.deepEqual(errors, []);
-  console.log('PASS flashcards: built from the disc and kept on the server with the pinyin; lessons above the card; each word with its sentence, words alone, sentences alone; pinyin under the word; 4 sizes, repeat, folded settings; back; progress bar; back from the end; remembered; phone');
+  console.log('PASS flashcards: built from the disc and kept on the server with the pinyin and the translations; a refused translation says why (Try again); Translate them now; lessons above the card; each word with its sentence, words alone, sentences alone; pinyin under the word; 4 sizes, repeat, folded settings; back; progress bar; back from the end; remembered; phone');
 } finally {
   await browser?.close();
   await stopServer(server);

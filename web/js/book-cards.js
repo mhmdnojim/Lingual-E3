@@ -3,7 +3,8 @@
 // page, groups the pages into units and lessons (the book's Contents, or its headings), and takes
 // from each lesson its new words (a printed word list, with its meanings and pinyin) and its new
 // sentences (new sentences, else its dialogues or texts, else the page text) (js/lesson-cards.js).
-// js/flashcards.js shows them.
+// The pinyin and the translations into the builder's language are made then too, and kept with the
+// cards (translateCards: also later, for cards built before or another language). js/flashcards.js shows them.
 import { contentsOf } from './contents.js';
 import { cardPage, groupLessons, extractLesson, cardSpeech } from './lesson-cards.js';
 
@@ -46,12 +47,21 @@ const wordKey = s => String(s).normalize('NFKC').toLocaleLowerCase().replace(/[�
 // (a lone letter is a heading's mark, like the G, V, P of a lesson's title; a Chinese character is a word)
 const junk = s => [...String(s).trim()].length < 2 && !HAN.test(s);
 
+// (a page's number: a number, or its label: a book uploaded has '71', the disc 'ii')
+const pageOk = v => Number.isInteger(v) || (typeof v === 'string' && /^[\w.-]{1,12}$/.test(v));
 const keep = c => {
   const out = { text: c.text };
   for (const k of ['meaning', 'pronunciation', 'context', 'path', 'example', 'examplePath']) if (c[k]) out[k] = c[k];
-  for (const k of ['number', 'page', 'contextOffset']) if (Number.isInteger(c[k])) out[k] = c[k];
+  for (const k of ['number', 'contextOffset']) if (Number.isInteger(c[k])) out[k] = c[k];
+  if (pageOk(c.page)) out.page = c.page;
   return out;
 };
+
+/** The cards of these lessons: [{card, word}] (word: a new word, else a sentence). */
+const cardsOf = lessons => lessons.flatMap(l => [...l.words.map(card => ({ card, word: true })),
+  ...l.more.map(card => ({ card, word: true })), ...l.sentences.map(card => ({ card, word: false }))]);
+/** The sentence shown under a word: the one printed after it, else the sentence it was taken from. */
+export const exampleText = c => c.example || (c.context && c.context !== c.text ? c.context : '');
 
 /** The pinyin of Chinese texts (made by the server, a few thousand characters at a time): Map text -> 'bù cuò'. */
 export async function pinyinOf(texts, signal) {
@@ -144,20 +154,97 @@ export async function buildBook(book, { signal, progress = () => {}, printed = f
   // The pinyin, made once now and kept with the cards (not asked for again each time a card is shown).
   if (String(book.language || '').startsWith('zh')) {
     progress('Making the pinyin…', 1);
-    const all = out.flatMap(l => [...l.words, ...l.more, ...l.sentences]);
-    const readings = await pinyinOf(all.flatMap(c => [c.pronunciation ? '' : c.text, c.example || '']), signal);
-    for (const c of all) {
-      if (!c.pronunciation && readings.has(c.text)) c.reading = readings.get(c.text);
-      if (c.example && readings.has(c.example)) c.exampleReading = readings.get(c.example);
-    }
+    await addPinyin(out, signal);
   }
   return { lessons: out, language: book.language || 'en', version: 2 };
+}
+
+/** The pinyin of the cards (and of each word's sentence) that have none yet: made once and kept. */
+export async function addPinyin(lessons, signal) {
+  const all = cardsOf(lessons);
+  const ex = ({ card, word }) => (word ? exampleText(card) : '');
+  const readings = await pinyinOf(all.flatMap(x => [x.card.pronunciation || x.card.reading ? '' : x.card.text,
+    x.card.exampleReading ? '' : ex(x)]), signal);
+  for (const x of all) {
+    const c = x.card;
+    if (!c.pronunciation && !c.reading && readings.has(c.text)) c.reading = readings.get(c.text);
+    if (!c.exampleReading && readings.has(ex(x))) c.exampleReading = readings.get(ex(x));
+  }
+}
+
+/** The pieces of these lessons not translated into lang yet: [{card, field: 'tr'|'exampleTr', text, word}]
+ * (a card with its meaning printed in the book needs none; a word's sentence needs its own). */
+export function untranslated(lessons, lang) {
+  const out = [];
+  for (const { card: c, word } of cardsOf(lessons)) {
+    if (!c.meaning && !c.tr?.[lang]) out.push({ card: c, field: 'tr', text: c.text, word: word && !!c.context });
+    const ex = word ? exampleText(c) : '';
+    if (ex && !c.exampleTr?.[lang]) out.push({ card: c, field: 'exampleTr', text: ex, path: c.examplePath });
+  }
+  return out;
+}
+
+const pause = (ms, signal) => new Promise((resolve, reject) => {
+  const t = setTimeout(resolve, ms);
+  signal?.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('Stopped', 'AbortError')); }, { once: true });
+});
+
+/**
+ * Translate the cards of these lessons into lang, once, and keep each translation on its card (card.tr[lang],
+ * card.exampleTr[lang]): the words with their sentence (one meaning, the right one for the sentence), the
+ * sentences page by page (the server keeps them too, for reading the page). When the translator is busy it
+ * waits and goes on; anything else stops it, keeping what was translated. {done, left, error}.
+ */
+export async function translateCards(lessons, { tr, slug, lang, signal, progress = () => {} }) {
+  const todo = untranslated(lessons, lang);
+  const total = todo.length;
+  const anyPath = cardsOf(lessons).find(x => x.card.path)?.card.path;
+  const jobs = [];
+  const words = todo.filter(t => t.word);
+  for (let i = 0; i < words.length; i += 150) jobs.push({ words: words.slice(i, i + 150) });
+  const byPath = new Map();
+  for (const t of todo.filter(t => !t.word)) {
+    const path = t.path || t.card.path || anyPath;
+    if (!path) continue;
+    if (!byPath.has(path)) byPath.set(path, []);
+    byPath.get(path).push(t);
+  }
+  for (const [path, list] of byPath) for (let i = 0; i < list.length; i += 150) jobs.push({ path, list: list.slice(i, i + 150) });
+  let done = 0, error = null;
+  const put = (t, text) => { if (text) { t.card[t.field] = { ...t.card[t.field], [lang]: text }; done++; } };
+  for (const job of jobs) {
+    for (let tries = 0; ; tries++) {
+      if (signal?.aborted) throw new DOMException('Stopped', 'AbortError');
+      progress(`Translating the cards: ${done} of ${total}…`, total ? done / total : 1);
+      try {
+        if (job.words) {
+          const d = await tr.requestWords(job.words.map(t => ({ word: t.text, context: t.card.context, contextOffset: t.card.contextOffset })), { lang });
+          d.translations.forEach((text, i) => put(job.words[i], text));
+        } else {
+          const texts = [...new Set(job.list.map(t => t.text))];
+          const d = await tr.request(slug, job.path, texts.map(t => [t]), { lang });
+          const got = new Map(texts.map((t, i) => [t, d.translations?.[i]?.[0] || '']));
+          for (const t of job.list) put(t, got.get(t.text));
+        }
+        break;
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        if (!e.busy || tries >= 5) { error = e; break; }
+        const wait = Math.min(600, Math.max(20, e.wait || 60));
+        progress(`The translator is busy: trying again in ${wait} seconds (${done} of ${total} translated)…`, total ? done / total : 1);
+        await pause(wait * 1000, signal);
+      }
+    }
+    if (error) break;
+  }
+  return { done, left: untranslated(lessons, lang).length, error };
 }
 
 // Use the existing contextual translation and pinyin services only for missing fields.
 // Printed notes are displayed as supplied and never sent to speech.
 export async function fillBacks(batch, app, book, lang) {
   const tr = app.translator;
+  for (const c of batch) if (c.tr?.[lang] && !c.answers?.get(lang)) (c.answers ??= new Map()).set(lang, c.tr[lang]); // (kept with the card)
   const missing = batch.filter(c => !c.meaning && !c.answers?.get(lang));
   const save = (card, meaning) => {
     if (meaning) (card.answers ??= new Map()).set(lang, meaning);

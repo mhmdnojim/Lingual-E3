@@ -12,7 +12,7 @@
 import { $, el, icon, store, toast } from './util.js';
 import { openDialog, closeDialog } from './media.js';
 import { speech } from './speech.js';
-import { buildBook, fillBacks, cardSpeech, pinyinOf } from './book-cards.js';
+import { buildBook, fillBacks, cardSpeech, pinyinOf, addPinyin, translateCards, untranslated, exampleText } from './book-cards.js';
 
 const HAN = /\p{Script=Han}/u;
 const REPEATS = [1, 2, 3, 0]; // (0: again and again, until the card changes)
@@ -220,9 +220,13 @@ export function openFlashcards(words, book, { deckId = null } = {}) {
 
   // ---------- The card ----------
   const lang = () => tr.lang || (String(book.language || 'en').startsWith('en') ? 'ar' : 'en');
+  const langName = (code) => tr.langs.find((l) => l.code === code)?.name || code;
+  const translating = () => app.me?.features?.translation !== false;
+  /** The language the cards are translated into and kept in: the one chosen (a Chinese book: English), else none. */
+  const keepLang = () => (translating() ? tr.lang : '');
   const reverse = () => store.get('cards.front', 'en') === 'tr';
   /** A word's sentence: the one printed after it in the book, or the sentence it was taken from. */
-  const exampleOf = (c) => (c.kind !== 'word' ? '' : c.example || (c.context && c.context !== c.text ? c.context : ''));
+  const exampleOf = (c) => (c.kind !== 'word' ? '' : exampleText(c));
   /** The sentence, the word in it marked. */
   function marked(s, w, from = 0) {
     const low = s.toLocaleLowerCase(), word = w.toLocaleLowerCase();
@@ -235,6 +239,7 @@ export function openFlashcards(words, book, { deckId = null } = {}) {
     if (app.me?.features?.translation === false) return Promise.resolve('');
     if (c.item) return words.translation(c.item, 'context').catch(() => '');
     const code = lang();
+    if (c.exampleTr?.[code]) return Promise.resolve(c.exampleTr[code]); // (kept with the card)
     c.exampleAnswers ??= new Map();
     if (!c.exampleAnswers.has(code)) {
       const p = tr.request(book.slug, c.examplePath || c.path, [[ex]], { lang: code }).then((d) => d.translations?.[0]?.[0] || '');
@@ -312,18 +317,33 @@ export function openFlashcards(words, book, { deckId = null } = {}) {
         pinyinOf([ex]).then((m) => { c.exampleReading = m.get(ex) || ''; if (exPinyin.isConnected) exPinyin.textContent = c.exampleReading; }).catch(() => {});
       }
     }
-    // The back: the book's meaning, or the translation (and pinyin) asked for.
-    let result = '';
-    if (c.item) {
-      if (tr.lang) result = await words.translation(c.item).catch(() => '');
-    } else {
-      await fillBacks([c], app, book, lang()).catch(() => {});
-      result = c.meaning || c.answers?.get(lang()) || '';
-    }
-    if (shown?.item !== c || !face.isConnected) return;
-    if (!(c.item && !tr.lang)) meaning.textContent = result || (tr.offlineOnly ? 'Not saved offline yet' : `No translation yet (p.${c.page})`);
-    if (result && !c.meaning && !c.item) meaning.append(el('small', { class: 'fc-made', title: 'Translated by the app, not printed in the book' }, ' *'));
-    pinyinFront.textContent = pinyinBack.textContent = reading();
+    // The back: the book's meaning, or the translation kept with the card (else asked for now). If the
+    // translator fails, the card says why, with Try again.
+    const fillBack = async () => {
+      let result = '', failed = null;
+      if (c.item) {
+        if (tr.lang) result = await words.translation(c.item).catch(() => '');
+      } else {
+        await fillBacks([c], app, book, lang()).catch((e) => { failed = e; });
+        result = c.meaning || c.answers?.get(lang()) || '';
+      }
+      if (shown?.item !== c || !face.isConnected) return false;
+      if (!(c.item && !tr.lang)) {
+        meaning.textContent = result || (tr.offlineOnly ? 'Not saved offline yet' : 'No translation yet.');
+        if (!result && !tr.offlineOnly && (failed || !translating())) { // (why, in small letters: it is not a translation)
+          meaning.replaceChildren(el('span', { class: 'fc-tr-fail' }, failed ? `Not translated: ${failed.message}` : 'Translations are not part of your plan.'));
+          if (failed) {
+            const again = el('button', { class: 'link-btn', type: 'button', dataset: { role: 'fc-tr-again' } }, 'Try again');
+            again.addEventListener('click', (e) => { e.stopPropagation(); meaning.textContent = '…'; fillBack(); });
+            meaning.append(again);
+          }
+        }
+      }
+      if (result && !c.meaning && !c.item) meaning.append(el('small', { class: 'fc-made', title: 'Translated by the app, not printed in the book' }, ' *'));
+      pinyinFront.textContent = pinyinBack.textContent = reading();
+      return true;
+    };
+    if (!(await fillBack())) return;
     if (reverse()) setTimeout(() => sayFront(), 0);
   }
 
@@ -381,11 +401,19 @@ export function openFlashcards(words, book, { deckId = null } = {}) {
   function buildHint() {
     if (!mayBuild) return null;
     const old = data?.lessons?.length && (data.version || 1) < 2;
-    if (data?.lessons?.length && !old) return null;
+    if (data?.lessons?.length && !old) { // (built: the cards not translated into this language yet)
+      const code = keepLang();
+      if (!code || data.translated?.includes(code)) return null;
+      const left = untranslated(data.lessons, code).length;
+      if (!left) return null;
+      const t = el('button', { class: 'link-btn', type: 'button', dataset: { role: 'translate-cards' } }, 'Translate them now');
+      t.addEventListener('click', () => complete());
+      return el('p', { class: 'hint fc-build-hint', dataset: { role: 'fc-tr-hint' } }, `${left} cards are not translated into ${langName(code)} yet. `, t);
+    }
     const b = el('button', { class: 'link-btn', type: 'button', dataset: { role: old ? 'rebuild-cards' : 'build-cards' } }, old ? 'Build them again' : 'Build them from the book');
     b.addEventListener('click', () => build());
     return el('p', { class: 'hint fc-build-hint' }, old
-      ? 'These flashcards were built before their pinyin and the sentence of each word were kept with them. ' : 'The book’s own flashcards are not built yet. ', b);
+      ? 'These flashcards were built before their pinyin, their translations and the sentence of each word were kept with them. ' : 'The book’s own flashcards are not built yet. ', b);
   }
   function empty() {
     shown = null;
@@ -400,33 +428,91 @@ export function openFlashcards(words, book, { deckId = null } = {}) {
     stage.replaceChildren(el('div', { class: 'fc-none' }, ...lines));
   }
 
+  /** The screen while building or translating, with Stop: {progress(text, fraction)}. */
+  function working(title, first) {
+    const status = el('p', { role: 'status', class: 'fc-building', dataset: { role: 'fc-working' } }, first);
+    const bar = el('progress', { max: 1, value: 0 });
+    const stop = el('button', { class: 'btn small', type: 'button' }, 'Stop');
+    stop.addEventListener('click', () => building?.abort());
+    stage.replaceChildren(el('div', { class: 'fc-none' }, el('p', { class: 'fc-none-title' }, title), status, bar, stop));
+    return { progress: (text, f) => { status.textContent = text; bar.value = f; } };
+  }
+
+  /** Keep the flashcards on the server (replacing those kept before): what was kept. */
+  async function save(cards) {
+    const r = await fetch(`/api/cards/${encodeURIComponent(slug)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cards) });
+    const saved = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(saved.error || 'The flashcards could not be saved.');
+    built.set(slug, Promise.resolve(saved));
+    data = saved;
+    cache.clear();
+    return saved;
+  }
+
+  /**
+   * Translate the cards not translated into the reader's language yet, and make the pinyin missing; then keep
+   * them on the server with the cards (for everyone, not asked for again). Stopped or failed: what was done is
+   * kept. A sentence saying how it went.
+   */
+  async function translateAll(w) {
+    const code = keepLang(), name = langName(code);
+    if (!code) return '';
+    let result = null;
+    try {
+      if (chinese) { w.progress('Making the pinyin…', 0); await addPinyin(data.lessons, building.signal); }
+      result = await translateCards(data.lessons, { tr, slug, lang: code, signal: building.signal, progress: w.progress });
+    } catch (e) {
+      if (e.name !== 'AbortError') throw e;
+    }
+    if (result && !result.error) data.translated = [...new Set([...(data.translated || []), code])];
+    w.progress('Saving the translations on the server…', 1);
+    await save(data);
+    const left = untranslated(data.lessons, code).length;
+    if (!result) return `Stopped: ${left} cards are not translated into ${name} yet. Press “Translate them now” to go on.`;
+    if (result.error) return `${left} cards are not translated into ${name} yet: ${result.error.message}`;
+    return left ? `Translated into ${name}. The translator gave nothing for ${left} cards.` : `Every card is translated into ${name}.`;
+  }
+
   async function build() {
     if (building) return;
     if (data?.lessons?.length && !confirm('Build the flashcards again from the book? The cards built before are replaced.')) return;
     stopSaying();
     building = new AbortController();
-    const status = el('p', { role: 'status', class: 'fc-building' }, 'Checking the contents…');
-    const bar = el('progress', { max: 1, value: 0 });
-    const stop = el('button', { class: 'btn small', type: 'button' }, 'Stop');
-    stop.addEventListener('click', () => building?.abort());
-    stage.replaceChildren(el('div', { class: 'fc-none' }, el('p', { class: 'fc-none-title' }, 'Building the flashcards…'), status, bar, stop));
+    const w = working('Building the flashcards…', 'Checking the contents…');
+    let said = '';
     try {
-      const made = await buildBook(book, { signal: building.signal, printed: store.get(`fc.printed.${slug}`, false),
-        progress: (text, f) => { status.textContent = text; bar.value = f; } });
-      status.textContent = 'Saving them on the server…';
-      const r = await fetch(`/api/cards/${encodeURIComponent(slug)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(made) });
-      const saved = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(saved.error || 'The flashcards could not be saved.');
-      built.set(slug, Promise.resolve(saved));
-      data = saved;
-      cache.clear();
-      const w = saved.lessons.reduce((n, l) => n + l.words.length + l.more.length, 0), s = saved.lessons.reduce((n, l) => n + l.sentences.length, 0);
-      toast(`Flashcards built: ${saved.lessons.length} lessons, ${w} words, ${s} sentences.`);
+      const made = await buildBook(book, { signal: building.signal, printed: store.get(`fc.printed.${slug}`, false), progress: w.progress });
+      w.progress('Saving them on the server…', 1);
+      const saved = await save(made);
+      const wc = saved.lessons.reduce((n, l) => n + l.words.length + l.more.length, 0), s = saved.lessons.reduce((n, l) => n + l.sentences.length, 0);
+      said = `Flashcards built: ${saved.lessons.length} lessons, ${wc} words, ${s} sentences.`;
+      said += ` ${await translateAll(w)}`;
     } catch (e) {
-      if (e.name !== 'AbortError') toast(e.message);
+      if (e.name !== 'AbortError') said = `${said} ${e.message}`;
     } finally {
       building = null;
     }
+    if (said.trim()) toast(said.trim());
+    fillDecks();
+    paintSettings();
+    fill(true);
+  }
+
+  /** The cards built: their translations into the reader's language (and pinyin) finished, and kept. */
+  async function complete() {
+    if (building || !data?.lessons?.length) return;
+    stopSaying();
+    building = new AbortController();
+    const w = working(`Translating the flashcards into ${langName(keepLang())}…`, 'Starting…');
+    let said = '';
+    try {
+      said = await translateAll(w);
+    } catch (e) {
+      if (e.name !== 'AbortError') said = e.message;
+    } finally {
+      building = null;
+    }
+    if (said) toast(said);
     fillDecks();
     paintSettings();
     fill(true);
@@ -459,11 +545,18 @@ export function openFlashcards(words, book, { deckId = null } = {}) {
         box.addEventListener('change', () => store.set(`fc.printed.${slug}`, box.checked));
         return el('label', { class: 'check' }, box, 'Build from the original PDF text (not the corrected page text)');
       })() : null;
+      const code = keepLang(), left = lessons.length && code ? untranslated(lessons, code).length : 0;
+      const t = lessons.length && code ? el('button', { class: 'btn small', type: 'button', dataset: { role: 'translate-cards' }, disabled: !left,
+        title: 'Translate every card into this language once; the translations are kept with the cards, for everyone',
+        html: `${icon('languages')}Translate the cards into ${langName(code)}` }) : null;
+      t?.addEventListener('click', () => complete());
       parts.push(el('div', { class: 'fc-build' },
         el('strong', {}, 'The book’s flashcards'),
         el('p', { class: 'hint' }, lessons.length ? `Built ${when}: ${lessons.length} lessons. They are kept on the server for everyone who reads this book. After correcting pages or the Contents, build them again.`
           : 'Not built yet.'),
         printed, b,
+        t ? el('p', { class: 'hint', dataset: { role: 'fc-tr-left' } }, left ? `${left} cards are not translated into ${langName(code)} yet. Building translates them too; another language: choose it in Settings → Translation, then press this.`
+          : `Every card is translated into ${langName(code)}.`) : null, t,
         checks.length ? el('details', { class: 'fc-checks' }, el('summary', {}, `Pages to check (${checks.length})`),
           ...checks.slice(0, 200).map((c) => {
             const go = el('button', { class: 'link-btn', type: 'button' }, `p.${c.page} · ${c.title}: ${c.reason}`);

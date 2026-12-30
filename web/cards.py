@@ -3,7 +3,8 @@ for good on the server, the same for everyone who may read the book (js/flashcar
 
 What is kept: the book's lessons (and their units), each with its new words (printed meaning and
 pinyin when the book has them; the example sentence printed after the word) and its new sentences,
-the pinyin of the Chinese ones (made once, while building), and the doubts found while building them
+the pinyin of the Chinese ones (made once, while building), their translations (made once, while
+building or with "Translate the cards": by language), and the doubts found while building them
 (a page to check and why). A library book keeps them in its folder (library/books/<id>/cards.json),
 a book of the disc in web/edits/<slug>/cards.json. Building again replaces them.
 """
@@ -29,6 +30,8 @@ def _int(v, top=10 ** 6):
 
 
 PAGE_LABEL = re.compile(r'^[\w.-]{1,12}$')
+LANG = re.compile(r'^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$')  # a language translated into: 'en', 'ar', 'zh-CN'
+MAX_LANGS = 20
 
 
 def _page(v):
@@ -38,9 +41,22 @@ def _page(v):
     return _int(v)
 
 
+def _translations(v):
+    """A card's translations, by language: {'en': 'different', 'ar': '…'} (None if none)."""
+    if not isinstance(v, dict):
+        return None
+    out = {}
+    for code, text in list(v.items())[:MAX_LANGS]:
+        text = _line(text, 1500)
+        if isinstance(code, str) and LANG.match(code) and text:
+            out[code] = text
+    return out or None
+
+
 def _card(c):
     """A word or sentence card, cleaned: {text, meaning?, pronunciation?, reading?, context?, example?, exampleReading?,
-    examplePath?, contextOffset?, number?, page?, path?} (reading: the pinyin made by the app; example: a sentence with the word)."""
+    examplePath?, contextOffset?, number?, page?, path?, tr?, exampleTr?} (reading: the pinyin made by the app; example:
+    a sentence with the word; tr, exampleTr: the translations of the card and of its sentence, by language)."""
     if not isinstance(c, dict):
         return None
     text = _line(c.get('text'), 600)
@@ -58,6 +74,10 @@ def _card(c):
     for key in ('number', 'page', 'contextOffset'):
         v = (_page if key == 'page' else _int)(c.get(key))
         if v is not None:
+            out[key] = v
+    for key in ('tr', 'exampleTr'):
+        v = _translations(c.get(key))
+        if v:
             out[key] = v
     return out
 
@@ -88,7 +108,10 @@ def clean(raw):
     if not any(l['words'] or l['sentences'] or l['more'] for l in lessons):
         raise ValueError('No words or sentences were found in the book.')
     version = _int(raw.get('version'), 100)
-    return {'lessons': lessons, 'language': _line(raw.get('language'), 20), 'version': version or 1}
+    # (the languages every card was translated into: the owner is not asked to translate them again)
+    translated = [code for code in (raw.get('translated') or [])[:MAX_LANGS] if isinstance(code, str) and LANG.match(code)]
+    return {'lessons': lessons, 'language': _line(raw.get('language'), 20), 'version': version or 1,
+            'translated': sorted(set(translated))}
 
 
 def load(path):

@@ -147,7 +147,11 @@ After a PDF or photos are uploaded, the book is made in steps, in one window:
    When it is done, the next step opens by itself.
 4. to 7. **Audio & video**, **Voice & sharing**, **Translations & voices** (admins), **Finish**: each says what it is for; the optional ones can be skipped with Next.
    In **Audio & video**, **Add a folder…** takes every recording in the folder, its subfolders too
-   ("Unit 1", "Unit 2"…). A play button goes on the page where each one's number is printed:
+   ("Unit 1", "Unit 2"…). It sends only the recordings the book doesn't have yet: a recording with the
+   same file name is skipped. So when new units are added to the folder, add the whole folder again and
+   only the new ones are sent. **Stop** (beside the Add buttons while it sends) stops sending; those
+   sent stay, and adding the folder again sends the rest.
+   A play button goes on the page where each one's number is printed:
    - a CD track: `…_1.26.mp3` goes where **1.26** is printed (or **15-4** beside a loudspeaker);
    - a word list, one recording for each word: `121. 等到.mp3` goes beside **121 等到** (the number with the
      same word after it). If the word is also in the unit's "Target words" table on that page, the
@@ -177,6 +181,14 @@ in the book's folder (`/var/lib/lingua-books/books/<book>/cards.json`), so they 
 open the book gets the same cards, with nothing to build. After correcting pages or the Contents,
 build them again: ⚙ in the Flashcards window → **Build again from the book**. Each reader's own
 "I knew it" answers stay in their own browser.
+- Building also **translates every card** into the language chosen in Settings → Translation (a
+  Chinese book: English) and keeps the translations with the cards, so they show at once, for
+  everyone. A meaning printed in the book needs no translation.
+- If the translation stops (Stop, the window closed, or the translator refusing), what was done is
+  kept. The line above the card then says "N cards are not translated into English yet": press
+  **Translate them now** to finish. For another language, choose it in Settings → Translation, then
+  ⚙ → **Translate the cards into …**.
+- If one card can't be translated, it says why ("Not translated: …") and has **Try again**.
 
 **A clearer copy of the same PDF.** A finished PDF book can get a better scan of the same book in place
 of its PDF, and everything else stays: the text and its corrections, the play buttons, the scripts, the

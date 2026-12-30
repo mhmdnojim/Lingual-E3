@@ -73,10 +73,15 @@ export async function serverPhoto(file) {
 }
 
 /** Send one file (the body as it is) with progress; resolves when the server has it. */
-function upload(url, file, onProgress, headers = {}) {
+function upload(url, file, onProgress, headers = {}, signal = null) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open('PUT', url);
+    if (signal) { // (Stop: this file is not sent; those sent before stay)
+      if (signal.aborted) { reject(new DOMException('Stopped', 'AbortError')); return; }
+      signal.addEventListener('abort', () => x.abort(), { once: true });
+      x.onabort = () => reject(new DOMException('Stopped', 'AbortError'));
+    }
     for (const [key, value] of Object.entries(headers)) x.setRequestHeader(key, String(value));
     x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
     x.onload = () => {
@@ -2489,24 +2494,59 @@ To use another, press Cancel and choose it in “Written by”. You can pause or
       } catch (err) { toast(err.message); }
     };
     const changed = () => { if (this.app.book?.id === b.id) this.app.reloadBook(); onChanged?.(); };
+    // Adding: only the recordings the book has not got yet (one of the same name is in it already; one sent
+    // only in part is sent again), so a folder with a few new units added sends only those. Stop: the file being
+    // sent is not kept, those sent stay (adding the folder again sends the rest).
+    let adding = null;
+    const stopAdding = el('button', { class: 'btn', type: 'button', dataset: { role: 'media-stop' },
+      title: 'Stop sending: the recordings sent so far stay in the book', onclick: () => adding?.abort() }, 'Stop');
     const add = async (list) => {
-      const chosen = [...list].filter((f) => MEDIA.test(f.name)).sort((x, y) => naturally(x.name, y.name));
-      if (!chosen.length) { state.textContent = 'There is no audio or video in it (MP3, M4A, WAV, OGG, MP4, WebM).'; return; }
+      const all = [...list].filter((f) => MEDIA.test(f.name)).sort((x, y) => naturally(x.name, y.name));
+      folder.value = files.value = '';
+      if (!all.length) { state.textContent = 'There is no audio or video in it (MP3, M4A, WAV, OGG, MP4, WebM).'; return; }
+      if (adding) return;
+      adding = new AbortController();
       buttons.forEach((x) => { x.disabled = true; });
-      bar.hidden = false;
+      state.textContent = 'Checking which recordings the book has already…';
+      try { show(await api('GET', `/api/books/${b.id}/tracks`)); } catch { /* (the list shown before) */ }
+      const have = new Set(items.filter((i) => !i.missing).map((i) => i.name));
+      const chosen = all.filter((f) => !have.has(f.name.slice(0, 200))); // (the server keeps a name's first 200 letters)
+      const skipped = all.length - chosen.length;
       const failed = [];
-      for (const [k, f] of chosen.entries()) {
-        const at = (x) => { bar.firstChild.style.width = `${Math.round(((k + x) / chosen.length) * 100)}%`; };
-        state.textContent = `Adding ${k + 1} of ${chosen.length}: ${f.name}`;
-        try { await upload(`/api/books/${b.id}/tracks?name=${encodeURIComponent(f.name)}`, f, at); } catch (err) { failed.push(`${f.name}: ${err.message}`); }
+      let sent = 0, stopped = false;
+      if (chosen.length) {
+        bar.hidden = false;
+        buttons[1].after(stopAdding);
+        const already = skipped ? ` (${skipped} already in the book: not sent again)` : '';
+        for (const [k, f] of chosen.entries()) {
+          const at = (x) => { bar.firstChild.style.width = `${Math.round(((k + x) / chosen.length) * 100)}%`; };
+          state.textContent = `Adding ${k + 1} of ${chosen.length}${already}: ${f.name}`;
+          try {
+            await upload(`/api/books/${b.id}/tracks?name=${encodeURIComponent(f.name)}`, f, at, {}, adding.signal);
+            sent++;
+          } catch (err) {
+            if (err.name === 'AbortError') { stopped = true; break; }
+            failed.push(`${f.name}: ${err.message}`);
+          }
+        }
+        stopAdding.remove();
+        if (sent) {
+          state.textContent = 'Putting their buttons on the pages…';
+          try { show(await api('POST', `/api/books/${b.id}/tracks/place`)); } catch (err) { state.textContent = err.message; }
+        } else {
+          try { show(await api('GET', `/api/books/${b.id}/tracks`)); } catch { /* (the list shown before) */ }
+        }
       }
-      state.textContent = 'Putting their buttons on the pages…';
-      try { show(await api('POST', `/api/books/${b.id}/tracks/place`)); } catch (err) { state.textContent = err.message; }
-      if (failed.length) state.append(el('br'), `${failed.length} could not be added: ${failed.slice(0, 3).join('; ')}`);
+      adding = null;
+      const notes = [];
+      if (!chosen.length) notes.push(`All ${all.length} recording${all.length === 1 ? ' is' : 's are'} in the book already: nothing was sent.`);
+      else if (skipped) notes.push(`${sent} new recording${sent === 1 ? '' : 's'} added; ${skipped} ${skipped === 1 ? 'was' : 'were'} in the book already and ${skipped === 1 ? 'was' : 'were'} not sent again.`);
+      if (stopped) notes.push(`Stopped: ${sent} of ${chosen.length} sent. To send the rest, add the folder again: those in the book are skipped.`);
+      if (failed.length) notes.push(`${failed.length} could not be added: ${failed.slice(0, 3).join('; ')}`);
+      for (const n of notes) state.append(el('br'), n);
       bar.hidden = !scanning;
       buttons.forEach((x) => { x.disabled = false; });
-      folder.value = files.value = '';
-      changed();
+      if (sent) changed();
     };
     const removeAll = async () => {
       if (!confirm(`Take all the audio and video added to “${b.title}” out of it (with their buttons on the pages)?`)) return;

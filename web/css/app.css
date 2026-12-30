@@ -1038,6 +1038,8 @@ body.collecting .text-layer .hits rect { cursor: copy; }
 .fc-build-hint { margin: 0 0 8px; }
 .fc-pinyin { font: 15px/1.3 var(--font-read); color: var(--muted); }
 .fc-made { color: var(--muted); }
+.flashcards .fc-card .fc-tr .fc-tr-fail { font: 14px/1.4 var(--font); color: var(--muted); flex-basis: 100%; text-align: center; }
+.flashcards .fc-card .fc-tr .link-btn { font-size: 14px; }
 .flashcards .fc-face { overflow-wrap: anywhere; min-width: 0; }
 .flashcards .fc-card.word .fc-text { overflow-wrap: normal; } /* (a word too long: smaller letters, never broken in two) */
 /* The size of the letters: four steps (the Aa icon). */

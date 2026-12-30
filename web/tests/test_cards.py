@@ -51,6 +51,20 @@ class Cards(unittest.TestCase):
         self.assertEqual(cards.clean({'lessons': [lesson()]})['version'], 1)  # (built before: the window asks for building again)
         self.assertEqual(cards.clean({'lessons': [lesson()], 'version': 'x'})['version'], 1)
 
+    def test_translations_kept(self):
+        # Made once (building, or "Translate the cards"), by language; the page label of a book uploaded ('71') too.
+        w = {'text': '不同', 'page': '71', 'tr': {'en': ' different ', 'ar': 'مختلف', 'bad code': 'x', 'fr': '', 'de': 5},
+             'exampleTr': {'en': 'We are different.'}}
+        data = cards.clean({'lessons': [lesson(words=[w])], 'translated': ['en', 'en', 'no way', 3]})
+        got = data['lessons'][0]['words'][0]
+        self.assertEqual(got['page'], '71')
+        self.assertEqual(got['tr'], {'en': 'different', 'ar': 'مختلف', 'de': '5'})
+        self.assertEqual(got['exampleTr'], {'en': 'We are different.'})
+        self.assertEqual(data['translated'], ['en'])
+        self.assertEqual(cards.clean({'lessons': [lesson()]})['translated'], [])
+        many = {chr(97 + i // 26) + chr(97 + i % 26): 't' for i in range(40)}  # ('aa', 'ab', …)
+        self.assertEqual(len(cards.clean({'lessons': [lesson(words=[{'text': 'a', 'tr': many}])]})['lessons'][0]['words'][0]['tr']), cards.MAX_LANGS)
+
     def test_cleaned(self):
         data = cards.clean({'lessons': [lesson(
             title='  Lesson\n 3 ', pages=[1, 'ii', 'x y', -2, True, 5],
